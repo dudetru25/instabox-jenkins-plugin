@@ -1,0 +1,2 @@
+<?jelly escape-by-default="true"?>
+<div>Provisions disposable Jenkins agents on InstaBox and deletes owned machines after use.</div>
