@@ -126,7 +126,7 @@ public final class InstaboxAgent extends AbstractCloudSlave {
         if (client.get(machineId).isPresent()) throw new IOException("Machine deletion pending; ownership record retained");
     }
 
-    @hudson.Extension public static final class DescriptorImpl extends hudson.slaves.SlaveDescriptor {
+    @hudson.Extension public static final class DescriptorImpl extends hudson.model.Slave.SlaveDescriptor {
         @Override public String getDisplayName() { return "InstaBox agent"; }
         @Override public boolean isInstantiable() { return false; }
     }
