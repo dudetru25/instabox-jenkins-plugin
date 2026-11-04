@@ -23,8 +23,10 @@ public final class InstaboxLauncher extends ComputerLauncher {
         InstaboxClient client = agent.client();
         InstaboxClient.SshToken token = null;
         boolean connected = false;
+        String stage = "machine creation";
         try {
             var machine = agent.ensureMachine(client);
+            stage = "machine readiness";
             long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(8);
             while (!machine.ready()) {
                 if (System.nanoTime() >= deadline) throw new IOException("Machine readiness deadline expired");
@@ -36,16 +38,22 @@ public final class InstaboxLauncher extends ComputerLauncher {
             String directory = agent.getRemoteFS();
             if (!agent.isPrepared()) {
                 listener.getLogger().println("Preparing owned InstaBox machine");
+                stage = "initialization command";
                 client.execute(machine.id(), agent.initializationCommand(), 300);
+                stage = "agent directory";
                 client.execute(machine.id(), "mkdir -p '" + directory + "' && chmod 700 '" + directory + "'", 30);
+                stage = "agent upload";
                 client.upload(machine.id(), directory + "/agent.jar", new Slave.JnlpJar("agent.jar").readFully());
                 agent.markPrepared();
             }
+            stage = "SSH token";
             token = client.sshToken(machine.id());
             String expected = token.hostKeyFingerprint();
+            stage = "SSH connection";
             connection = new Connection(token.host(), token.port());
             connection.connect((host, port, algorithm, key) -> fingerprint(key).equals(expected), 30_000, 30_000);
             if (!connection.authenticateWithNone(token.token())) throw new IOException("SSH gateway rejected authentication");
+            stage = "agent channel";
             Session session = connection.openSession();
             session.execCommand("cd '" + directory + "' && exec java -jar agent.jar -workDir '" + directory + "'");
             session.pipeStderr(new java.io.FilterOutputStream(listener.getLogger()) {
@@ -56,7 +64,10 @@ public final class InstaboxLauncher extends ComputerLauncher {
             listener.getLogger().println("InstaBox agent connected");
         } catch (IOException error) {
             // Transport errors can contain authentication data. Keep them off the build log.
-            listener.error("InstaBox agent launch failed; retaining ownership until cleanup completes");
+            String failure = error instanceof InstaboxClient.ApiException api
+                    ? "HTTP " + api.statusCode() : error.getClass().getSimpleName();
+            listener.error("InstaBox agent launch failed during " + stage + " (" + failure
+                    + "); retaining ownership until cleanup completes");
             agent.terminate();
             throw new IOException("InstaBox agent launch failed");
         } finally {
