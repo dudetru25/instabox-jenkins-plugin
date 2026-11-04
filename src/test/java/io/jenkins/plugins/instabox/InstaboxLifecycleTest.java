@@ -47,6 +47,7 @@ public class InstaboxLifecycleTest {
         transport.reply(202, "{\"machineId\":\"" + id + "\",\"type\":\"create\"}");
         var api = new InstaboxClient("https://provider.invalid", "fixture-credential", transport);
         assertEquals(id, node.ensureMachine(api).id());
+        node.markUsed();
         jenkins.jenkins.reload();
         var restored = (InstaboxAgent) jenkins.jenkins.getNode(node.getNodeName());
         transport.reply(200, machine(id, node.getNodeName()));
@@ -86,6 +87,22 @@ public class InstaboxLifecycleTest {
         assertTrue(node.isRetiring());
         assertThrows(IOException.class, () -> node.ensureMachine(api));
         assertEquals(1, transport.requests.size());
+    }
+
+    @Test public void rejectedCreationReleasesTheNodeWithoutInventingAMachine() throws Exception {
+        for (int status : List.of(400, 401, 403, 422)) {
+            var node = new InstaboxAgent("instabox-rejected-" + status, cloud(1));
+            node.setRetentionStrategy(RetentionStrategy.NOOP);
+            node.setLauncher(new hudson.slaves.JNLPLauncher());
+            jenkins.jenkins.addNode(node);
+            var transport = new InstaboxClientTest.RecordingClient();
+            transport.reply(status, "rejected");
+            var api = new InstaboxClient("https://provider.invalid", "fixture-credential", transport);
+            assertThrows(InstaboxClient.ApiException.class, () -> node.ensureMachine(api));
+            node.terminate();
+            assertNull(jenkins.jenkins.getNode(node.getNodeName()));
+            assertEquals(1, transport.requests.size());
+        }
     }
 
     @Test public void configurationRoundTripPreservesCapacityAndCredentialReference() throws Exception {

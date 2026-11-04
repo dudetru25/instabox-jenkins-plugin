@@ -24,6 +24,7 @@ public final class InstaboxAgent extends AbstractCloudSlave {
     private boolean creationRequested;
     private boolean retiring;
     private boolean used;
+    private boolean prepared;
 
     InstaboxAgent(String name, InstaboxCloud cloud) throws IOException, hudson.model.Descriptor.FormException {
         super(name, cloud.getRemoteFs(), new InstaboxLauncher());
@@ -63,7 +64,7 @@ public final class InstaboxAgent extends AbstractCloudSlave {
     }
 
     synchronized InstaboxClient.Machine ensureMachine(InstaboxClient client) throws IOException, InterruptedException {
-        if (retiring || used) throw new IOException("Agent is retiring");
+        if (retiring) throw new IOException("Agent is retiring");
         if (machineId != null) {
             var machine = client.get(machineId).orElseThrow(() -> new IOException("Owned machine is absent"));
             if (!getNodeName().equals(machine.name())) throw new IOException("Machine ownership mismatch");
@@ -77,15 +78,28 @@ public final class InstaboxAgent extends AbstractCloudSlave {
                 return existing.get();
             }
         }
+        if (used) throw new IOException("Used agent has no owned machine");
         if (System.currentTimeMillis() - createdAt > 600_000) throw new IOException("Provisioning deadline expired");
         creationRequested = true;
         save(); // Durable intent precedes the idempotent provider mutation.
-        var machine = client.create(getNodeName(), template, vcpus, memoryMiB, diskGiB,
-                maxRunMinutes, getNodeName());
-        machineId = machine.id();
-        save();
-        return machine;
+        try {
+            var machine = client.create(getNodeName(), template, vcpus, memoryMiB, diskGiB,
+                    maxRunMinutes, getNodeName());
+            machineId = machine.id();
+            save();
+            return machine;
+        } catch (InstaboxClient.ApiException error) {
+            // These responses reject creation. Transport failures and conflicts remain uncertain.
+            if (List.of(400, 401, 403, 422).contains(error.statusCode())) {
+                creationRequested = false;
+                save();
+            }
+            throw error;
+        }
     }
+
+    synchronized boolean isPrepared() { return prepared; }
+    synchronized void markPrepared() throws IOException { prepared = true; save(); }
 
     synchronized void markUsed() throws IOException { used = true; save(); }
 

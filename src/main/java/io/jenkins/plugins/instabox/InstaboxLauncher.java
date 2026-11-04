@@ -18,7 +18,8 @@ public final class InstaboxLauncher extends ComputerLauncher {
     @Override public synchronized void launch(SlaveComputer computer, TaskListener listener)
             throws IOException, InterruptedException {
         if (!(computer.getNode() instanceof InstaboxAgent agent)) throw new IOException("Missing InstaBox node");
-        if (agent.isRetiring() || agent.isUsed()) return;
+        if (agent.isRetiring()) return;
+        if (agent.isUsed()) computer.setAcceptingTasks(false);
         InstaboxClient client = agent.client();
         InstaboxClient.SshToken token = null;
         boolean connected = false;
@@ -32,11 +33,14 @@ public final class InstaboxLauncher extends ComputerLauncher {
                 machine = client.get(machine.id()).orElseThrow(() -> new IOException("Owned machine disappeared"));
                 if (!agent.getNodeName().equals(machine.name())) throw new IOException("Machine ownership mismatch");
             }
-            listener.getLogger().println("Preparing owned InstaBox machine");
-            client.execute(machine.id(), agent.initializationCommand(), 300);
             String directory = agent.getRemoteFS();
-            client.execute(machine.id(), "mkdir -p '" + directory + "' && chmod 700 '" + directory + "'", 30);
-            client.upload(machine.id(), directory + "/agent.jar", new Slave.JnlpJar("agent.jar").readFully());
+            if (!agent.isPrepared()) {
+                listener.getLogger().println("Preparing owned InstaBox machine");
+                client.execute(machine.id(), agent.initializationCommand(), 300);
+                client.execute(machine.id(), "mkdir -p '" + directory + "' && chmod 700 '" + directory + "'", 30);
+                client.upload(machine.id(), directory + "/agent.jar", new Slave.JnlpJar("agent.jar").readFully());
+                agent.markPrepared();
+            }
             token = client.sshToken(machine.id());
             String expected = token.hostKeyFingerprint();
             connection = new Connection(token.host(), token.port());
@@ -44,7 +48,9 @@ public final class InstaboxLauncher extends ComputerLauncher {
             if (!connection.authenticateWithNone(token.token())) throw new IOException("SSH gateway rejected authentication");
             Session session = connection.openSession();
             session.execCommand("cd '" + directory + "' && exec java -jar agent.jar -workDir '" + directory + "'");
-            session.pipeStderr(listener.getLogger());
+            session.pipeStderr(new java.io.FilterOutputStream(listener.getLogger()) {
+                @Override public void close() throws IOException { flush(); }
+            });
             computer.setChannel(session.getStdout(), session.getStdin(), listener.getLogger(), null);
             connected = true;
             listener.getLogger().println("InstaBox agent connected");
