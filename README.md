@@ -13,8 +13,9 @@ Jenkins remains responsible for build execution, logs, artifacts, and results.
 - Configure credentials, capacity, and machine templates through Jenkins.
 
 The plugin provisions one executor per disposable machine for its configured label.
-Each node persists its machine identity before creation. Repeated launches reconcile the
-same machine and use the same provider idempotency key. The machine is deleted after
+Each node persists its provisioning identity before creation. It saves the returned
+machine and operation IDs, then waits for creation to finish before preparing the agent.
+Repeated launches reconcile the same operation and reuse the provider idempotency key. The machine is deleted after
 its first build, an idle interval, startup failure, or its configured runtime limit.
 Cleanup errors retain the Jenkins node and retry; they do not silently discard ownership.
 

@@ -21,6 +21,7 @@ public final class InstaboxAgent extends AbstractCloudSlave {
     private final int maxRunMinutes;
     private final long createdAt;
     private String machineId;
+    private String creationOperationId;
     private boolean creationRequested;
     private boolean retiring;
     private boolean used;
@@ -66,17 +67,10 @@ public final class InstaboxAgent extends AbstractCloudSlave {
     synchronized InstaboxClient.Machine ensureMachine(InstaboxClient client) throws IOException, InterruptedException {
         if (retiring) throw new IOException("Agent is retiring");
         if (machineId != null) {
+            finishCreation(client);
             var machine = client.get(machineId).orElseThrow(() -> new IOException("Owned machine is absent"));
             if (!getNodeName().equals(machine.name())) throw new IOException("Machine ownership mismatch");
             return machine;
-        }
-        if (creationRequested) {
-            var existing = client.findByName(getNodeName());
-            if (existing.isPresent()) {
-                machineId = existing.get().id();
-                save();
-                return existing.get();
-            }
         }
         if (used) throw new IOException("Used agent has no owned machine");
         if (System.currentTimeMillis() - createdAt > 600_000) throw new IOException("Provisioning deadline expired");
@@ -86,16 +80,25 @@ public final class InstaboxAgent extends AbstractCloudSlave {
             var machine = client.create(getNodeName(), template, vcpus, memoryMiB, diskGiB,
                     maxRunMinutes, getNodeName());
             machineId = machine.id();
+            creationOperationId = machine.creationOperationId();
             save();
+            finishCreation(client);
             return machine;
         } catch (InstaboxClient.ApiException error) {
             // These responses reject creation. Transport failures and conflicts remain uncertain.
-            if (List.of(400, 401, 403, 422).contains(error.statusCode())) {
+            if (machineId == null && List.of(400, 401, 403, 422).contains(error.statusCode())) {
                 creationRequested = false;
                 save();
             }
             throw error;
         }
+    }
+
+    private void finishCreation(InstaboxClient client) throws IOException, InterruptedException {
+        if (creationOperationId == null) return;
+        client.awaitCreation(creationOperationId, machineId);
+        creationOperationId = null;
+        save();
     }
 
     synchronized boolean isPrepared() { return prepared; }

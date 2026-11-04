@@ -55,7 +55,9 @@ public final class InstaboxClient {
         this.http = http;
     }
 
-    public record Machine(String id, String name, String state, boolean ready) {}
+    public record Machine(String id, String name, String state, boolean ready, String creationOperationId) {
+        public Machine(String id, String name, String state, boolean ready) { this(id, name, state, ready, null); }
+    }
 
     public record SshToken(String host, int port, String token, String hostKeyFingerprint, String tokenId) {
         @Override public String toString() { return "SshToken[redacted]"; }
@@ -96,7 +98,26 @@ public final class InstaboxClient {
         if (!"create".equals(string(result, "type"))) throw invalid();
         String id = string(result, "machineId");
         requireResponseId(id, "m_");
-        return new Machine(id, name, "creating", false);
+        String operationId = string(result, "id");
+        requireResponseId(operationId, "op_");
+        return new Machine(id, name, "creating", false, operationId);
+    }
+
+    public void awaitCreation(String operationId, String machineId) throws IOException, InterruptedException {
+        requireId(operationId, "op_");
+        requireId(machineId, "m_");
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MINUTES.toNanos(8);
+        while (System.nanoTime() < deadline) {
+            JSONObject operation = json(call("GET", "/v1/operations/" + operationId + "?wait=25s",
+                    null, null, null, null, 40, Set.of(200)));
+            if (!operationId.equals(string(operation, "id")) || !machineId.equals(string(operation, "machineId"))
+                    || !"create".equals(string(operation, "type"))) throw invalid();
+            String state = string(operation, "state");
+            if ("succeeded".equals(state)) return;
+            if ("failed".equals(state)) throw new IOException("InstaBox creation operation failed");
+            if (!Set.of("queued", "running").contains(state)) throw invalid();
+        }
+        throw new IOException("InstaBox creation operation deadline expired");
     }
 
     public Optional<Machine> findByName(String name) throws IOException, InterruptedException {

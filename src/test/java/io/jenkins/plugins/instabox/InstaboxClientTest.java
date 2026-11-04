@@ -37,7 +37,7 @@ public class InstaboxClientTest {
 
     @Test public void createUsesDurableIdentityAndDisablesPersonalSecretDelivery() throws Exception {
         RecordingClient transport = new RecordingClient();
-        transport.reply(202, "{\"machineId\":\"" + ID + "\",\"type\":\"create\"}");
+        transport.reply(202, "{\"machineId\":\"" + ID + "\",\"id\":\"op_00000000000000000000000000\",\"type\":\"create\"}");
         InstaboxClient.Machine machine = client(transport).create("fixture-agent", "universal", 4, 8192, 20, 15, "fixture-identity");
         assertEquals(ID, machine.id());
         assertEquals("creating", machine.state());
@@ -57,6 +57,30 @@ public class InstaboxClientTest {
         assertTrue(body.getJSONArray("envSecrets").isEmpty());
         assertEquals(1800, body.getInt("deleteAfterSeconds"));
         assertFalse(body.containsKey("diskGiB"));
+        assertEquals("op_00000000000000000000000000", machine.creationOperationId());
+        for (String state : List.of("queued", "running", "succeeded")) {
+            transport.reply(200, "{\"id\":\"" + machine.creationOperationId() + "\",\"machineId\":\"" + ID
+                    + "\",\"type\":\"create\",\"state\":\"" + state + "\"}");
+        }
+        client(transport).awaitCreation(machine.creationOperationId(), ID);
+        assertEquals(4, transport.requests.size());
+        assertTrue(transport.requests.subList(1, 4).stream().allMatch(value -> value.method().equals("GET")
+                && value.uri().getRawQuery().equals("wait=25s")));
+    }
+
+    @Test public void creationOperationRejectsWrongIdentityAndIncompleteState() {
+        String operationId = "op_00000000000000000000000000";
+        String valid = "{\"id\":\"" + operationId + "\",\"machineId\":\"" + ID
+                + "\",\"type\":\"create\",\"state\":\"succeeded\"}";
+        for (String invalid : List.of("{}", valid.replace(ID, OTHER_ID), valid.replace("create", "delete"),
+                valid.replace(operationId, "op_11111111111111111111111111"),
+                valid.replace("succeeded", "failed"), valid.replace("succeeded", "unknown"),
+                valid.replace("\"succeeded\"", "null"))) {
+            var transport = new RecordingClient();
+            transport.reply(200, invalid);
+            assertThrows(IOException.class, () -> client(transport).awaitCreation(operationId, ID));
+            assertEquals(1, transport.requests.size());
+        }
     }
 
     @Test public void listingReadsEveryPageBeforeReturningAnOwnedMachine() throws Exception {
