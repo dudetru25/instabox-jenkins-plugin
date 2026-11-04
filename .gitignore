@@ -1,0 +1,21 @@
+# Maven and Jenkins development output
+target/
+work/
+jenkins-home/
+.m2/
+*.hpi
+*.jpi
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.p12
+*.jks
+
+# Editor and system output
+.idea/
+*.iml
+.DS_Store
