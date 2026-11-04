@@ -107,7 +107,7 @@ public final class InstaboxAgent extends AbstractCloudSlave {
         retiring = true;
         save();
         var computer = toComputer();
-        if (computer != null) computer.setAcceptingTasks(false);
+        if (computer instanceof hudson.slaves.SlaveComputer slave) slave.setAcceptingTasks(false);
         _terminate(TaskListener.NULL);
         // Unlike the base finally block, keep the durable node if provider cleanup fails.
         Jenkins.get().removeNode(this);
