@@ -33,7 +33,8 @@ provider secret injection. Machine creation and API operations use bounded deadl
 The API must remain reachable for cleanup; provider expiry supplies a further bound.
 
 Build and test with `bash ci/check.sh` on an admitted CI worker. The output is
-`target/instabox.hpi`. The Jenkinsfile uses the administrator-selected
+`target/instabox.hpi`. The Maven checks accept a tracked-source archive and do not
+require Git credentials or a `.git` directory on the build agent. The Jenkinsfile uses the administrator-selected
 `INSTABOX_PLUGIN_CI_LIBRARY` integration to enter the site's existing admission route.
 Install the HPI through Jenkins's plugin manager, then configure the cloud under Clouds.
 
