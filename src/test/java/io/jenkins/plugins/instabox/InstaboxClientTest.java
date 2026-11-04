@@ -154,7 +154,7 @@ public class InstaboxClientTest {
     @Test public void sshReplyMustBindMachineGatewayFingerprintAndToken() throws Exception {
         String token = "ibssh_syntheticfixture00000000000000";
         String valid = "{\"id\":\"" + TOKEN_ID + "\",\"machineId\":\"" + ID
-                + "\",\"host\":\"provider.invalid\",\"port\":2222,\"token\":\"" + token
+                + "\",\"host\":\"ssh.provider.invalid\",\"port\":2222,\"token\":\"" + token
                 + "\",\"hostKeyFingerprint\":\"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}";
         RecordingClient transport = new RecordingClient();
         transport.reply(201, valid);
@@ -162,11 +162,16 @@ public class InstaboxClientTest {
         InstaboxClient api = client(transport);
         InstaboxClient.SshToken result = api.sshToken(ID);
         assertEquals(token, result.token());
+        assertEquals("ssh.provider.invalid", result.host());
+        assertEquals(2222, result.port());
         assertFalse(result.toString().contains(token));
         api.revokeToken(ID, result.tokenId());
         assertEquals("DELETE", transport.requests.get(1).method());
         assertEquals("/v1/machines/" + ID + "/ssh-tokens/" + TOKEN_ID, transport.requests.get(1).uri().getPath());
-        for (String malformed : List.of(valid.replace(ID, OTHER_ID), valid.replace("provider.invalid", "untrusted.invalid"),
+        for (String malformed : List.of(valid.replace(ID, OTHER_ID), valid.replace("ssh.provider.invalid", "https://ssh.provider.invalid"),
+                valid.replace("ssh.provider.invalid", "bad host.invalid"),
+                valid.replace("ssh.provider.invalid", "-bad.invalid"),
+                valid.replace("ssh.provider.invalid", "x".repeat(254)),
                 valid.replace("SHA256:", "MD5:"), valid.replace("2222", "\"2222\""))) {
             RecordingClient rejected = new RecordingClient();
             rejected.reply(201, malformed);

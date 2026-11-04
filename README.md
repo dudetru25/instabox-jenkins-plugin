@@ -23,7 +23,8 @@ Configure an HTTPS API origin, a Jenkins secret-text credential ID, one label,
 a versioned template, machine limits, and an agent directory under `/data`.
 The initialization command must prepare Java 21 or newer. It runs as the provider's
 machine user and must not contain credentials. The SSH gateway host key is checked
-against the fingerprint returned by the authenticated API.
+against the fingerprint returned by the authenticated API. The API also selects
+the gateway hostname; it can differ from the API origin.
 
 Provider credentials stay on the controller. Machines receive no personal vault or
 provider secret injection. Machine creation and API operations use bounded deadlines.

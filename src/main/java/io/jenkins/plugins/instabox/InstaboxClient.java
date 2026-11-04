@@ -183,7 +183,10 @@ public final class InstaboxClient {
         String value = string(token, "token");
         String fingerprint = string(token, "hostKeyFingerprint");
         int port = integer(token, "port");
-        if (!host.equals(endpoint.getHost()) || port < 1 || port > 65535
+        // The authenticated API selects the SSH gateway, which can differ from the API origin.
+        // The launcher also requires this response's host-key fingerprint before authentication.
+        if (host.length() > 253 || !host.matches("[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+                + "(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+") || port < 1 || port > 65535
                 || !value.matches("ibssh_[A-Za-z0-9_-]{16,512}")
                 || !fingerprint.matches("SHA256:[A-Za-z0-9+/]{43}=?")) throw invalid();
         return new SshToken(host, port, value, fingerprint, tokenId);
