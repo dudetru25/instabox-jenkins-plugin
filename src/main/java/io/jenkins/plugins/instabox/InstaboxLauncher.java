@@ -1,0 +1,76 @@
+package io.jenkins.plugins.instabox;
+
+import com.trilead.ssh2.Connection;
+import com.trilead.ssh2.Session;
+import hudson.model.Slave;
+import hudson.model.TaskListener;
+import hudson.slaves.ComputerLauncher;
+import hudson.slaves.SlaveComputer;
+import java.io.IOException;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.Base64;
+import java.util.concurrent.TimeUnit;
+
+public final class InstaboxLauncher extends ComputerLauncher {
+    private transient Connection connection;
+
+    @Override public synchronized void launch(SlaveComputer computer, TaskListener listener)
+            throws IOException, InterruptedException {
+        if (!(computer.getNode() instanceof InstaboxAgent agent)) throw new IOException("Missing InstaBox node");
+        if (agent.isRetiring() || agent.isUsed()) return;
+        InstaboxClient client = agent.client();
+        InstaboxClient.SshToken token = null;
+        boolean connected = false;
+        try {
+            var machine = agent.ensureMachine(client);
+            long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(8);
+            while (!machine.ready()) {
+                if (System.nanoTime() >= deadline) throw new IOException("Machine readiness deadline expired");
+                if (agent.isRetiring()) throw new IOException("Agent is retiring");
+                TimeUnit.SECONDS.sleep(2);
+                machine = client.get(machine.id()).orElseThrow(() -> new IOException("Owned machine disappeared"));
+                if (!agent.getNodeName().equals(machine.name())) throw new IOException("Machine ownership mismatch");
+            }
+            listener.getLogger().println("Preparing owned InstaBox machine");
+            client.execute(machine.id(), agent.initializationCommand(), 300);
+            String directory = agent.getRemoteFS();
+            client.execute(machine.id(), "mkdir -p '" + directory + "' && chmod 700 '" + directory + "'", 30);
+            client.upload(machine.id(), directory + "/agent.jar", new Slave.JnlpJar("agent.jar").readFully());
+            token = client.sshToken(machine.id());
+            String expected = token.hostKeyFingerprint();
+            connection = new Connection(token.host(), token.port());
+            connection.connect((host, port, algorithm, key) -> fingerprint(key).equals(expected), 30_000, 30_000);
+            if (!connection.authenticateWithNone(token.token())) throw new IOException("SSH gateway rejected authentication");
+            Session session = connection.openSession();
+            session.execCommand("cd '" + directory + "' && exec java -jar agent.jar -workDir '" + directory + "'");
+            session.pipeStderr(listener.getLogger());
+            computer.setChannel(session.getStdout(), session.getStdin(), listener.getLogger(), null);
+            connected = true;
+            listener.getLogger().println("InstaBox agent connected");
+        } catch (IOException error) {
+            // Transport errors can contain authentication data. Keep them off the build log.
+            listener.error("InstaBox agent launch failed; retaining ownership until cleanup completes");
+            agent.terminate();
+            throw new IOException("InstaBox agent launch failed");
+        } finally {
+            if (!connected && connection != null) { connection.close(); connection = null; }
+            if (!connected && token != null && agent.getMachineId() != null) {
+                client.revokeToken(agent.getMachineId(), token.tokenId());
+            }
+        }
+    }
+
+    static String fingerprint(byte[] key) throws IOException {
+        try {
+            return "SHA256:" + Base64.getEncoder().withoutPadding().encodeToString(
+                    MessageDigest.getInstance("SHA-256").digest(key));
+        } catch (NoSuchAlgorithmException error) {
+            throw new IOException("SHA-256 unavailable", error);
+        }
+    }
+
+    @Override public synchronized void afterDisconnect(SlaveComputer computer, TaskListener listener) {
+        if (connection != null) { connection.close(); connection = null; }
+    }
+}

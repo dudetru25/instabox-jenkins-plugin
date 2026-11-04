@@ -1,0 +1,267 @@
+package io.jenkins.plugins.instabox;
+
+import static org.junit.Assert.*;
+
+import java.io.IOException;
+import java.net.Authenticator;
+import java.net.CookieHandler;
+import java.net.ProxySelector;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpHeaders;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Executor;
+import java.util.concurrent.Flow;
+import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLParameters;
+import javax.net.ssl.SSLSession;
+import net.sf.json.JSONObject;
+import org.junit.Test;
+
+public class InstaboxClientTest {
+    private static final String ID = "m_00000000000000000000000000";
+    private static final String OTHER_ID = "m_11111111111111111111111111";
+    private static final String TOKEN_ID = "cn_00000000000000000000000000";
+    private static final String ENDPOINT = "https://provider.invalid";
+    private static final String CREDENTIAL = "synthetic-api-credential";
+
+    @Test public void createUsesDurableIdentityAndDisablesPersonalSecretDelivery() throws Exception {
+        RecordingClient transport = new RecordingClient();
+        transport.reply(202, "{\"machineId\":\"" + ID + "\",\"type\":\"create\"}");
+        InstaboxClient.Machine machine = client(transport).create("fixture-agent", "universal", 4, 8192, 20, 15, "fixture-identity");
+        assertEquals(ID, machine.id());
+        assertEquals("creating", machine.state());
+        assertFalse(machine.ready());
+        HttpRequest request = transport.requests.getFirst();
+        assertEquals("POST", request.method());
+        assertEquals(ENDPOINT + "/v1/machines", request.uri().toString());
+        assertEquals(CREDENTIAL, request.headers().firstValue("X-API-Key").orElseThrow());
+        assertEquals("fixture-identity", request.headers().firstValue("Idempotency-Key").orElseThrow());
+        JSONObject body = JSONObject.fromObject(readBody(request));
+        assertEquals("universal", body.getString("templateId"));
+        assertEquals(4, body.getInt("vcpus"));
+        assertEquals(8192, body.getInt("memMiB"));
+        assertEquals(20, body.getInt("persistentDiskGiB"));
+        assertFalse(body.getBoolean("vault"));
+        assertTrue(body.getJSONArray("secrets").isEmpty());
+        assertTrue(body.getJSONArray("envSecrets").isEmpty());
+        assertEquals(1800, body.getInt("deleteAfterSeconds"));
+        assertFalse(body.containsKey("diskGiB"));
+    }
+
+    @Test public void listingReadsEveryPageBeforeReturningAnOwnedMachine() throws Exception {
+        RecordingClient transport = new RecordingClient();
+        transport.reply(200, "{\"machines\":[" + machine(ID, "fixture-agent") + "],\"nextCursor\":\"next + page\"}");
+        transport.reply(200, "{\"machines\":[" + machine(OTHER_ID, "other-agent") + "],\"nextCursor\":null}");
+        assertEquals(ID, client(transport).findByName("fixture-agent").orElseThrow().id());
+        assertEquals(2, transport.requests.size());
+        assertEquals("limit=100&cursor=next+%2B+page", transport.requests.get(1).uri().getRawQuery());
+    }
+
+    @Test public void incompleteAmbiguousAndLoopingListingsFailClosed() {
+        for (String second : List.of(
+                "{\"machines\":[]}",
+                "{\"machines\":[],\"nextCursor\":\"again\"}",
+                "{\"machines\":[" + machine(OTHER_ID, "fixture-agent") + "],\"nextCursor\":null}",
+                "{\"machines\":\"wrong-type\",\"nextCursor\":null}")) {
+            RecordingClient transport = new RecordingClient();
+            transport.reply(200, "{\"machines\":[" + machine(ID, "fixture-agent") + "],\"nextCursor\":\"again\"}");
+            transport.reply(200, second);
+            assertThrows(IOException.class, () -> client(transport).findByName("fixture-agent"));
+            assertEquals(2, transport.requests.size());
+        }
+    }
+
+    @Test public void deletionChecksOwnershipAndSendsExplicitConfirmation() throws Exception {
+        RecordingClient mismatch = new RecordingClient();
+        mismatch.reply(200, machine(ID, "another-owner"));
+        assertThrows(IOException.class, () -> client(mismatch).deleteOwned(ID, "fixture-agent"));
+        assertEquals(1, mismatch.requests.size());
+
+        RecordingClient owned = new RecordingClient();
+        owned.reply(200, machine(ID, "fixture-agent"));
+        owned.reply(202, "{\"machineId\":\"" + ID + "\",\"type\":\"delete\"}");
+        client(owned).deleteOwned(ID, "fixture-agent");
+        HttpRequest deletion = owned.requests.get(1);
+        assertEquals("DELETE", deletion.method());
+        assertEquals(ID, deletion.headers().firstValue("X-Confirm-Delete").orElseThrow());
+        assertEquals("delete-" + ID, deletion.headers().firstValue("Idempotency-Key").orElseThrow());
+
+        RecordingClient absent = new RecordingClient();
+        absent.reply(404, "");
+        client(absent).deleteOwned(ID, "fixture-agent");
+        assertEquals(1, absent.requests.size());
+    }
+
+    @Test public void malformedMachineAndWrongIdentityCannotBecomeAcceptedState() {
+        for (String reply : List.of("null", "[]", "{\"id\":\"" + ID + "\"}",
+                machine(OTHER_ID, "fixture-agent"), machine(ID, "fixture-agent").replace("true", "\"true\""),
+                machine(ID, "fixture-agent").replace("running", "unexpected"))) {
+            RecordingClient transport = new RecordingClient();
+            transport.reply(200, reply);
+            assertThrows(IOException.class, () -> client(transport).get(ID));
+        }
+    }
+
+    @Test public void providerFailuresExposeStatusWithoutBodyOrCredential() {
+        for (int status : List.of(301, 401, 403, 409, 429, 503)) {
+            RecordingClient transport = new RecordingClient();
+            transport.reply(status, "secret-provider-body " + CREDENTIAL);
+            InstaboxClient.ApiException error = assertThrows(InstaboxClient.ApiException.class,
+                    () -> client(transport).get(ID));
+            assertEquals(status, error.statusCode());
+            assertFalse(error.toString().contains(CREDENTIAL));
+            assertFalse(error.toString().contains("secret-provider-body"));
+            assertNull(error.getCause());
+            assertEquals(1, transport.requests.size());
+        }
+    }
+
+    @Test public void sshReplyMustBindMachineGatewayFingerprintAndToken() throws Exception {
+        String token = "ibssh_syntheticfixture00000000000000";
+        String valid = "{\"id\":\"" + TOKEN_ID + "\",\"machineId\":\"" + ID
+                + "\",\"host\":\"provider.invalid\",\"port\":2222,\"token\":\"" + token
+                + "\",\"hostKeyFingerprint\":\"SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"}";
+        RecordingClient transport = new RecordingClient();
+        transport.reply(201, valid);
+        transport.reply(204, "");
+        InstaboxClient api = client(transport);
+        InstaboxClient.SshToken result = api.sshToken(ID);
+        assertEquals(token, result.token());
+        assertFalse(result.toString().contains(token));
+        api.revokeToken(ID, result.tokenId());
+        assertEquals("DELETE", transport.requests.get(1).method());
+        assertEquals("/v1/machines/" + ID + "/ssh-tokens/" + TOKEN_ID, transport.requests.get(1).uri().getPath());
+        for (String malformed : List.of(valid.replace(ID, OTHER_ID), valid.replace("provider.invalid", "untrusted.invalid"),
+                valid.replace("SHA256:", "MD5:"), valid.replace("2222", "\"2222\""))) {
+            RecordingClient rejected = new RecordingClient();
+            rejected.reply(201, malformed);
+            assertThrows(IOException.class, () -> client(rejected).sshToken(ID));
+        }
+    }
+
+    @Test public void uploadChecksTheExactBytesPathSizeAndDigest() throws Exception {
+        byte[] content = "abc".getBytes(StandardCharsets.UTF_8);
+        String digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        String receipt = "{\"path\":\"/data/agent.jar\",\"size\":3,\"sha256\":\"" + digest + "\"}";
+        RecordingClient transport = new RecordingClient();
+        transport.reply(201, receipt);
+        client(transport).upload(ID, "/data/agent.jar", content);
+        assertEquals("abc", readBody(transport.requests.getFirst()));
+        assertEquals("path=%2Fdata%2Fagent.jar&parents=true&mode=0600", transport.requests.getFirst().uri().getRawQuery());
+        for (String wrong : List.of(receipt.replace("agent.jar", "other.jar"), receipt.replace(":3", ":4"),
+                receipt.replace(digest, "0".repeat(64)))) {
+            RecordingClient rejected = new RecordingClient();
+            rejected.reply(201, wrong);
+            assertThrows(IOException.class, () -> client(rejected).upload(ID, "/data/agent.jar", content));
+        }
+    }
+
+    @Test public void preparationRequiresSuccessfulCompleteExecution() throws Exception {
+        String successful = "{\"stdout\":\"private output\",\"stderr\":\"\",\"exitCode\":0,\"timedOut\":false,\"truncated\":false}";
+        RecordingClient transport = new RecordingClient();
+        transport.reply(200, successful);
+        client(transport).execute(ID, "java -version", 60);
+        JSONObject body = JSONObject.fromObject(readBody(transport.requests.getFirst()));
+        assertEquals("java -version", body.getString("cmd"));
+        assertEquals(60, body.getInt("timeoutSeconds"));
+        for (String failed : List.of(successful.replace("\"exitCode\":0", "\"exitCode\":1"),
+                successful.replace("\"timedOut\":false", "\"timedOut\":true"),
+                successful.replace("\"truncated\":false", "\"truncated\":true"), "{}")) {
+            RecordingClient rejected = new RecordingClient();
+            rejected.reply(200, failed);
+            IOException error = assertThrows(IOException.class, () -> client(rejected).execute(ID, "java -version", 60));
+            assertFalse(error.toString().contains("private output"));
+        }
+    }
+
+    @Test public void invalidOriginsAndIdentifiersDoNotSendRequests() {
+        RecordingClient transport = new RecordingClient();
+        for (String endpoint : List.of("http://provider.invalid", "https://user:password@provider.invalid",
+                "https://provider.invalid/path", "https://provider.invalid/?token=secret", "https://provider.invalid/#fragment")) {
+            assertThrows(IllegalArgumentException.class, () -> new InstaboxClient(endpoint, CREDENTIAL, transport));
+        }
+        assertThrows(IllegalArgumentException.class, () -> client(transport).get("../other"));
+        assertTrue(transport.requests.isEmpty());
+    }
+
+    private static InstaboxClient client(RecordingClient transport) { return new InstaboxClient(ENDPOINT, CREDENTIAL, transport); }
+    private static String machine(String id, String name) {
+        return "{\"id\":\"" + id + "\",\"name\":\"" + name + "\",\"state\":\"running\",\"runtime\":{\"ready\":true}}";
+    }
+
+    private static String readBody(HttpRequest request) {
+        CompletableFuture<String> text = new CompletableFuture<>();
+        request.bodyPublisher().orElseThrow().subscribe(new Flow.Subscriber<ByteBuffer>() {
+            private final java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
+            @Override public void onSubscribe(Flow.Subscription subscription) { subscription.request(Long.MAX_VALUE); }
+            @Override public void onNext(ByteBuffer item) {
+                byte[] chunk = new byte[item.remaining()];
+                item.get(chunk);
+                bytes.writeBytes(chunk);
+            }
+            @Override public void onError(Throwable error) { text.completeExceptionally(error); }
+            @Override public void onComplete() { text.complete(bytes.toString(StandardCharsets.UTF_8)); }
+        });
+        return text.join();
+    }
+
+    /** Exercises the real request/response boundary without changing TLS policy or starting a live provider. */
+    static final class RecordingClient extends HttpClient {
+        private record Reply(int status, String body) {}
+        private final ArrayDeque<Reply> replies = new ArrayDeque<>();
+        final List<HttpRequest> requests = new ArrayList<>();
+        void reply(int status, String body) { replies.add(new Reply(status, body)); }
+        @Override
+        public <T> HttpResponse<T> send(HttpRequest request, HttpResponse.BodyHandler<T> handler) {
+            requests.add(request);
+            Reply reply = replies.remove();
+            HttpResponse.BodySubscriber<T> subscriber = handler.apply(new HttpResponse.ResponseInfo() {
+                @Override public int statusCode() { return reply.status(); }
+                @Override public HttpHeaders headers() { return HttpHeaders.of(Map.of(), (a, b) -> true); }
+                @Override public Version version() { return Version.HTTP_1_1; }
+            });
+            subscriber.onSubscribe(new Flow.Subscription() {
+                @Override public void request(long amount) {}
+                @Override public void cancel() {}
+            });
+            subscriber.onNext(List.of(ByteBuffer.wrap(reply.body().getBytes(StandardCharsets.UTF_8))));
+            subscriber.onComplete();
+            T body = subscriber.getBody().toCompletableFuture().join();
+            return new HttpResponse<T>() {
+                @Override public int statusCode() { return reply.status(); }
+                @Override public HttpRequest request() { return request; }
+                @Override public Optional<HttpResponse<T>> previousResponse() { return Optional.empty(); }
+                @Override public HttpHeaders headers() { return HttpHeaders.of(Map.of(), (a, b) -> true); }
+                @Override public T body() { return body; }
+                @Override public Optional<SSLSession> sslSession() { return Optional.empty(); }
+                @Override public URI uri() { return request.uri(); }
+                @Override public Version version() { return Version.HTTP_1_1; }
+            };
+        }
+        @Override public <T> CompletableFuture<HttpResponse<T>> sendAsync(HttpRequest request, HttpResponse.BodyHandler<T> handler) {
+            throw new UnsupportedOperationException();
+        }
+        @Override public <T> CompletableFuture<HttpResponse<T>> sendAsync(HttpRequest request, HttpResponse.BodyHandler<T> handler,
+                HttpResponse.PushPromiseHandler<T> pushPromiseHandler) { throw new UnsupportedOperationException(); }
+        @Override public Optional<CookieHandler> cookieHandler() { return Optional.empty(); }
+        @Override public Optional<Duration> connectTimeout() { return Optional.of(Duration.ofSeconds(15)); }
+        @Override public Redirect followRedirects() { return Redirect.NEVER; }
+        @Override public Optional<ProxySelector> proxy() { return Optional.empty(); }
+        @Override public SSLContext sslContext() { throw new UnsupportedOperationException(); }
+        @Override public SSLParameters sslParameters() { return new SSLParameters(); }
+        @Override public Optional<Authenticator> authenticator() { return Optional.empty(); }
+        @Override public Version version() { return Version.HTTP_1_1; }
+        @Override public Optional<Executor> executor() { return Optional.empty(); }
+    }
+}
