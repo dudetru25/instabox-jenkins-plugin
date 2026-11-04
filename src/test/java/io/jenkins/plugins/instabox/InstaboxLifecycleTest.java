@@ -20,7 +20,7 @@ public class InstaboxLifecycleTest {
 
     @Test public void provisionHonorsLabelCapAndPendingNodes() throws Exception {
         InstaboxCloud cloud = cloud(2);
-        assertFalse(cloud.canProvision(null));
+        assertFalse(cloud.canProvision((Label) null));
         assertTrue(cloud.provision(Label.get("unrelated"), 3).isEmpty());
         var planned = List.copyOf(cloud.provision(Label.get("fixture-linux"), 3));
         assertEquals(2, planned.size());
