@@ -41,7 +41,8 @@ public final class InstaboxLauncher extends ComputerLauncher {
                 stage = "initialization command";
                 client.execute(machine.id(), agent.initializationCommand(), 300);
                 stage = "agent directory";
-                client.execute(machine.id(), "mkdir -p '" + directory + "' && chmod 700 '" + directory + "'", 30);
+                client.execute(machine.id(), "mkdir -p '" + directory + "/tmp' && chmod 700 '"
+                        + directory + "' '" + directory + "/tmp'", 30);
                 stage = "agent upload";
                 client.upload(machine.id(), directory + "/agent.jar", new Slave.JnlpJar("agent.jar").readFully());
                 agent.markPrepared();
@@ -55,7 +56,8 @@ public final class InstaboxLauncher extends ComputerLauncher {
             if (!connection.authenticateWithNone(token.token())) throw new IOException("SSH gateway rejected authentication");
             stage = "agent channel";
             Session session = connection.openSession();
-            session.execCommand("cd '" + directory + "' && exec java -jar agent.jar -workDir '" + directory + "'");
+            session.execCommand("cd '" + directory + "' && export TMPDIR='" + directory
+                    + "/tmp' && exec java -Djava.io.tmpdir='" + directory + "/tmp' -jar agent.jar -workDir '" + directory + "'");
             session.pipeStderr(new java.io.FilterOutputStream(listener.getLogger()) {
                 @Override public void close() throws IOException { flush(); }
             });
