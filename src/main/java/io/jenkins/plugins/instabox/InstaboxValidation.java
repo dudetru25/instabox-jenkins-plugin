@@ -40,6 +40,10 @@ final class InstaboxValidation {
         return path;
     }
 
+    static String legacyPath(String value) {
+        return validatePath(required(value, "legacy remote path").replaceAll("/+", "/").replaceAll("/$", ""));
+    }
+
     static String validateEndpoint(String value) {
         String endpoint = required(value, "API endpoint");
         URI uri = URI.create(endpoint);

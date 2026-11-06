@@ -72,7 +72,7 @@ public final class InstaboxAgent extends AbstractCloudSlave {
         super.readResolve();
         if (profileName == null) {
             profileName = "legacy";
-            tempDirectory = getRemoteFS() + "/tmp";
+            tempDirectory = InstaboxValidation.legacyPath(getRemoteFS()) + "/tmp";
             javaExecutable = "java";
             provisioningTimeoutMinutes = 10;
             bootstrapTimeoutSeconds = 300;

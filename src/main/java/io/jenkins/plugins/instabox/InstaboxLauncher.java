@@ -37,7 +37,7 @@ public final class InstaboxLauncher extends ComputerLauncher {
                 if (!agent.getNodeName().equals(machine.name())) throw new IOException("Machine ownership mismatch");
             }
             provisioning = false;
-            String directory = agent.getRemoteFS();
+            String directory = InstaboxValidation.legacyPath(agent.getRemoteFS());
             if (!agent.isPrepared()) {
                 listener.getLogger().println("Preparing owned InstaBox machine");
                 stage = "initialization command";
@@ -93,13 +93,13 @@ public final class InstaboxLauncher extends ComputerLauncher {
     }
 
     static String prepareCommand(InstaboxAgent agent) {
-        String directory = InstaboxValidation.validatePath(agent.getRemoteFS());
+        String directory = InstaboxValidation.legacyPath(agent.getRemoteFS());
         String temporary = InstaboxValidation.validatePath(agent.tempDirectory());
         return "mkdir -p '" + directory + "' '" + temporary + "' && chmod 700 '" + directory + "' '" + temporary + "'";
     }
 
     static String launchCommand(InstaboxAgent agent) {
-        String directory = InstaboxValidation.validatePath(agent.getRemoteFS());
+        String directory = InstaboxValidation.legacyPath(agent.getRemoteFS());
         String temporary = InstaboxValidation.validatePath(agent.tempDirectory());
         String java = agent.javaExecutable();
         if (!"java".equals(java)) InstaboxValidation.validatePath(java);

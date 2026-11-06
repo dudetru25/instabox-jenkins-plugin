@@ -240,6 +240,40 @@ public class InstaboxLifecycleTest {
         assertEquals("fixture-linux", restored.getProfiles().getFirst().getLabels());
         assertEquals("fixture-credential", restored.getCredentialsId());
         assertEquals(2, restored.provision(Label.get("fixture-linux"), 3).size());
+        var readback = (InstaboxCloud) Jenkins.XSTREAM2.fromXML(Jenkins.XSTREAM2.toXML(restored));
+        assertEquals("fixture-linux", readback.getLabel());
+        assertEquals("ci", readback.getTemplate());
+        assertEquals("/data/fixture-agent", readback.getRemoteFs());
+        assertEquals("java -version", readback.getInitializationCommand());
+        assertEquals(2, readback.getVcpus());
+        assertEquals(4096, readback.getMemoryMiB());
+        assertEquals(20, readback.getDiskGiB());
+        assertEquals(15, readback.getMaxRunMinutes());
+        var replacement = new InstaboxCloud(readback.name, readback.getEndpoint(), readback.getCredentialsId(),
+                readback.getLabel(), readback.getTemplate(), readback.getRemoteFs(), readback.getInitializationCommand(),
+                readback.getMaxAgents(), readback.getVcpus(), readback.getMemoryMiB(), readback.getDiskGiB(),
+                readback.getMaxRunMinutes());
+        assertEquals("fixture-linux", replacement.getProfiles().getFirst().getLabels());
+        jenkins.jenkins.clouds.add(replacement);
+        var submitted = jenkins.configRoundtrip(replacement);
+        assertEquals(20, submitted.getDiskGiB());
+        assertEquals("fixture-linux", submitted.getLabel());
+        var canonical = (InstaboxCloud) Jenkins.XSTREAM2.fromXML(xml.replace("/data/fixture-agent", "/data//fixture-agent/"));
+        assertEquals("/data/fixture-agent", canonical.getRemoteFs());
+        assertEquals("/data/fixture-agent/tmp", canonical.getProfiles().getFirst().getTempDirectory());
+        assertThrows(IllegalArgumentException.class, () -> new InstaboxCloud(readback.name, readback.getEndpoint(),
+                readback.getCredentialsId(), readback.getLabel(), readback.getTemplate(), readback.getRemoteFs(),
+                readback.getInitializationCommand(), readback.getMaxAgents(), readback.getVcpus(),
+                readback.getMemoryMiB(), 40, readback.getMaxRunMinutes()));
+    }
+
+    @Test public void flatOperatorAccessCannotDiscardProfileSettings() {
+        var multiple = new InstaboxCloud("fixture-flat", "https://provider.invalid", "fixture-credential", 2,
+                List.of(profile("build", "cloud build", 0), profile("device", "cloud device", 0)));
+        assertThrows(IllegalStateException.class, multiple::getLabel);
+        var customized = new InstaboxCloud("fixture-custom", "https://provider.invalid", "fixture-credential", 2,
+                List.of(profile("legacy", "cloud build", 0)));
+        assertThrows(IllegalStateException.class, customized::getRemoteFs);
     }
 
     @Test public void legacyUncertainNodeReplaysTheOriginalBodyAfterUpgrade() throws Exception {
@@ -252,6 +286,7 @@ public class InstaboxLifecycleTest {
         transport.reply(503, "unknown outcome");
         assertThrows(IOException.class, () -> node.ensureMachine(api));
         String xml = Jenkins.XSTREAM2.toXML(node).replace("<diskGiB>0</diskGiB>", "<diskGiB>20</diskGiB>");
+        xml = xml.replace("<remoteFS>/data/fixture-agent</remoteFS>", "<remoteFS>/data//fixture-agent/</remoteFS>");
         for (String field : List.of("profileName", "tempDirectory", "javaExecutable", "provisioningTimeoutMinutes",
                 "bootstrapTimeoutSeconds", "createRequest", "connectedAt")) {
             xml = xml.replaceAll("(?s)<" + field + ">.*?</" + field + ">", "");
@@ -262,6 +297,7 @@ public class InstaboxLifecycleTest {
         transport.reply(200, creationOperation(id, "succeeded"));
         restored.ensureMachine(api);
         assertEquals("legacy", restored.getProfileName());
+        assertTrue(InstaboxLauncher.prepareCommand(restored).startsWith("mkdir -p '/data/fixture-agent' '/data/fixture-agent/tmp'"));
         var body = net.sf.json.JSONObject.fromObject(InstaboxClientTest.readBody(transport.requests.get(1)));
         assertEquals(20, body.getInt("persistentDiskGiB"));
         assertEquals(300, body.getInt("autoSuspendAfterSeconds"));

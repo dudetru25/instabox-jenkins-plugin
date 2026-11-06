@@ -94,6 +94,16 @@ The former disk field is no longer configurable. New machines use the included
 provider disk. Update external Configuration as Code files to the profile model
 before applying them. XML migration does not rewrite external YAML.
 
+Existing operator scripts can keep the deprecated flat getters and constructor
+for an unchanged `legacy` profile. Redundant slashes in legacy directories are
+normalized. Unsupported legacy disk sizes fail explicitly instead of becoming
+the provider default. Saving an unchanged legacy profile preserves readback.
+Operators managing multiple profiles or custom launch settings must use
+`getProfiles()` and the profile-based constructor. Flat access fails explicitly
+when it would discard those settings. Migrate these scripts with external YAML
+before adopting profile-based configuration. No site configuration changes are
+made by installing the plugin alone.
+
 Provider credentials stay on the controller. Machines receive no personal vault or
 provider secret injection. Machine creation and API operations use bounded deadlines.
 The API must remain reachable for cleanup; provider expiry supplies a further bound.

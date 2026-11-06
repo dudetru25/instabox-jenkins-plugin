@@ -23,7 +23,7 @@ public final class InstaboxCloud extends Cloud {
     private final String credentialsId;
     private final int maxAgents;
     private List<InstaboxProfile> profiles;
-    // Retained only to load cloud XML written before profiles existed.
+    // Retained for legacy XML migration and operator compatibility.
     @Deprecated private String label;
     @Deprecated private String template;
     @Deprecated private String remoteFs;
@@ -45,29 +45,43 @@ public final class InstaboxCloud extends Cloud {
         this.credentialsId = InstaboxValidation.required(credentialsId, "credential reference");
         this.maxAgents = InstaboxValidation.range(maxAgents, 1, 20, "agent limit");
         this.profiles = validateProfiles(profiles);
+        if (hasLegacyProfile()) diskGiB = 20;
     }
 
-    /** Compatibility for callers of the original configuration constructor. */
+    /** Compatibility for site operators which still manage the original single-profile cloud. */
+    @Deprecated
     public InstaboxCloud(String name, String endpoint, String credentialsId, String label, String template,
             String remoteFs, String initializationCommand, int maxAgents, int vcpus, int memoryMiB,
             int diskGiB, int maxRunMinutes) {
-        this(name, endpoint, credentialsId, maxAgents, List.of(new InstaboxProfile("legacy", label, template,
-                vcpus, memoryMiB, remoteFs, remoteFs + "/tmp", "java", initializationCommand,
-                0, maxRunMinutes, 10, 300)));
-        InstaboxValidation.range(diskGiB, 1, 1024, "legacy disk");
+        this(name, endpoint, credentialsId, maxAgents, List.of(migrateLegacyProfile(label, template, remoteFs,
+                initializationCommand, vcpus, memoryMiB, diskGiB, maxRunMinutes)));
+        this.diskGiB = diskGiB;
+    }
+
+    private static InstaboxProfile migrateLegacyProfile(String label, String template, String remoteFs,
+            String initializationCommand, int vcpus, int memoryMiB, int diskGiB, int maxRunMinutes) {
+        if (diskGiB != 20) {
+            throw new IllegalArgumentException("Legacy disk size must match the included 20 GiB disk; resizing is not supported");
+        }
+        InstaboxValidation.range(vcpus, 1, 32, "legacy CPU count");
+        InstaboxValidation.range(memoryMiB, 1024, 65536, "legacy memory");
+        String directory = InstaboxValidation.legacyPath(remoteFs);
+        return new InstaboxProfile("legacy", label, template, vcpus, memoryMiB, directory,
+                directory + "/tmp", "java", initializationCommand, 0, maxRunMinutes, 10, 300);
     }
 
     private Object readResolve() {
         if (profiles == null) {
-            profiles = List.of(new InstaboxProfile("legacy", label, template, vcpus, memoryMiB,
-                    remoteFs, remoteFs + "/tmp", "java", initializationCommand, 0, maxRunMinutes, 10, 300));
+            profiles = List.of(migrateLegacyProfile(label, template, remoteFs, initializationCommand,
+                    vcpus, memoryMiB, diskGiB, maxRunMinutes));
         }
         InstaboxValidation.validateEndpoint(endpoint);
         InstaboxValidation.required(credentialsId, "credential reference");
         InstaboxValidation.range(maxAgents, 1, 20, "agent limit");
         profiles = validateProfiles(profiles);
+        if (hasLegacyProfile() && diskGiB == 0) diskGiB = 20;
         label = template = remoteFs = initializationCommand = null;
-        vcpus = memoryMiB = diskGiB = maxRunMinutes = 0;
+        vcpus = memoryMiB = maxRunMinutes = 0;
         return this;
     }
 
@@ -91,6 +105,31 @@ public final class InstaboxCloud extends Cloud {
     public String getCredentialsId() { return credentialsId; }
     public int getMaxAgents() { return maxAgents; }
     public List<InstaboxProfile> getProfiles() { return profiles; }
+
+    private boolean hasLegacyProfile() {
+        InstaboxProfile profile = profiles.getFirst();
+        return profiles.size() == 1 && "legacy".equals(profile.getName())
+                && profile.getVcpus() > 0 && profile.getMaxAgents() == 0
+                && "java".equals(profile.getJavaExecutable())
+                && profile.getTempDirectory().equals(profile.getRemoteFs() + "/tmp")
+                && profile.getProvisioningTimeoutMinutes() == 10 && profile.getBootstrapTimeoutSeconds() == 300;
+    }
+
+    private InstaboxProfile legacyProfile() {
+        if (!hasLegacyProfile() || diskGiB != 20) {
+            throw new IllegalStateException("Flat cloud access requires an unchanged legacy profile; use getProfiles()");
+        }
+        return profiles.getFirst();
+    }
+
+    @Deprecated public String getLabel() { return legacyProfile().getLabels(); }
+    @Deprecated public String getTemplate() { return legacyProfile().getTemplate(); }
+    @Deprecated public String getRemoteFs() { return legacyProfile().getRemoteFs(); }
+    @Deprecated public String getInitializationCommand() { return legacyProfile().getInitializationCommand(); }
+    @Deprecated public int getVcpus() { return legacyProfile().getVcpus(); }
+    @Deprecated public int getMemoryMiB() { return legacyProfile().getMemoryMiB(); }
+    @Deprecated public int getDiskGiB() { legacyProfile(); return diskGiB; }
+    @Deprecated public int getMaxRunMinutes() { return legacyProfile().getMaxRunMinutes(); }
 
     private InstaboxProfile selectProfile(Label requested) {
         return profiles.stream().filter(profile -> profile.matches(requested)).findFirst().orElse(null);
