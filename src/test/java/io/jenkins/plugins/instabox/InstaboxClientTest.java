@@ -38,7 +38,8 @@ public class InstaboxClientTest {
     @Test public void createUsesDurableIdentityAndDisablesPersonalSecretDelivery() throws Exception {
         RecordingClient transport = new RecordingClient();
         transport.reply(202, "{\"machineId\":\"" + ID + "\",\"id\":\"op_00000000000000000000000000\",\"type\":\"create\"}");
-        InstaboxClient.Machine machine = client(transport).create("fixture-agent", "universal", 4, 8192, 20, 15, "fixture-identity");
+        String creationRequest = InstaboxClient.createRequest("fixture-agent", "universal", 4, 8192, 15, 600);
+        InstaboxClient.Machine machine = client(transport).create("fixture-agent", creationRequest, "fixture-identity");
         assertEquals(ID, machine.id());
         assertEquals("creating", machine.state());
         assertFalse(machine.ready());
@@ -57,7 +58,7 @@ public class InstaboxClientTest {
         assertFalse(body.getBoolean("vault"));
         assertTrue(body.getJSONArray("secrets").isEmpty());
         assertTrue(body.getJSONArray("envSecrets").isEmpty());
-        assertEquals(1800, body.getInt("deleteAfterSeconds"));
+        assertEquals(2400, body.getInt("deleteAfterSeconds"));
         assertFalse(body.containsKey("diskGiB"));
         assertEquals("op_00000000000000000000000000", machine.creationOperationId());
         for (String state : List.of("queued", "running", "succeeded")) {

@@ -67,19 +67,13 @@ public final class InstaboxClient {
         public int statusCode() { return statusCode; }
     }
 
-    public Machine create(String name, String template, int vcpus, int memoryMiB, int diskGiB,
-            int maxRunMinutes, String idempotencyKey) throws IOException, InterruptedException {
-        InstaboxValidation.range(diskGiB, 1, 1024, "legacy disk");
-        return create(name, createRequest(name, template, vcpus, memoryMiB, maxRunMinutes, 0), idempotencyKey);
-    }
-
     static String createRequest(String name, String template, int vcpus, int memoryMiB,
             int maxRunMinutes, int provisioningSeconds) {
         requireName(name);
         InstaboxValidation.validateTemplate(template);
         InstaboxValidation.validateSize(vcpus, memoryMiB);
         InstaboxValidation.range(maxRunMinutes, 5, 120, "runtime limit");
-        InstaboxValidation.range(provisioningSeconds, 0, 3600, "provisioning timeout");
+        InstaboxValidation.range(provisioningSeconds, 1, 3600, "provisioning timeout");
         JSONObject body = new JSONObject();
         body.put("name", name);
         body.put("templateId", template);
