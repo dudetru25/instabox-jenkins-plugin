@@ -119,12 +119,15 @@ public class InstaboxLifecycleTest {
 
     @Test public void configurationRoundTripPreservesCapacityAndCredentialReference() throws Exception {
         InstaboxCloud original = cloud(2);
+        original.setResizeDiskGiB(100);
+        assertThrows(IllegalArgumentException.class, () -> original.setResizeDiskGiB(20));
         jenkins.jenkins.clouds.add(original);
         jenkins.jenkins.save();
         jenkins.jenkins.reload();
         var restored = (InstaboxCloud) jenkins.jenkins.getCloud("fixture-cloud");
         assertEquals(2, restored.provision(Label.get("fixture-linux"), 3).size());
         assertEquals("fixture-credential", restored.getCredentialsId());
+        assertEquals(100, new InstaboxAgent("instabox-fixture-resize", restored).getResizeDiskGiB());
         assertThrows(IllegalArgumentException.class, () -> new InstaboxCloud("fixture", "http://provider.invalid",
                 "fixture", "fixture", "universal", "/data/fixture", "true", 1, 2, 4096, 20, 15));
     }

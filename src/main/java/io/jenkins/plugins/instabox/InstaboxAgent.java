@@ -18,6 +18,7 @@ public final class InstaboxAgent extends AbstractCloudSlave {
     private final int vcpus;
     private final int memoryMiB;
     private final int diskGiB;
+    private final int resizeDiskGiB;
     private final int maxRunMinutes;
     private final long createdAt;
     private String machineId;
@@ -42,6 +43,7 @@ public final class InstaboxAgent extends AbstractCloudSlave {
         vcpus = cloud.getVcpus();
         memoryMiB = cloud.getMemoryMiB();
         diskGiB = cloud.getDiskGiB();
+        resizeDiskGiB = cloud.getResizeDiskGiB();
         maxRunMinutes = cloud.getMaxRunMinutes();
         createdAt = System.currentTimeMillis();
     }
@@ -54,6 +56,7 @@ public final class InstaboxAgent extends AbstractCloudSlave {
     public synchronized boolean isUsed() { return used; }
     public long getCreatedAt() { return createdAt; }
     public int getMaxRunMinutes() { return maxRunMinutes; }
+    int getResizeDiskGiB() { return resizeDiskGiB; }
     String initializationCommand() { return initializationCommand; }
 
     InstaboxClient client() throws IOException {

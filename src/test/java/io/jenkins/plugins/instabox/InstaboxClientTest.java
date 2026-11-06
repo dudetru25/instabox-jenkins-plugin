@@ -83,6 +83,31 @@ public class InstaboxClientTest {
         }
     }
 
+    @Test public void diskResizeRequiresProviderReadBackOfTheOwnedMachine() throws Exception {
+        String resized = machine(ID, "fixture-agent").replace("}}", "},\"storage\":{\"sizeGiB\":100}}");
+        RecordingClient transport = new RecordingClient();
+        transport.reply(202, "{}");
+        transport.reply(200, resized);
+        client(transport).resizeDisk(ID, 100);
+        HttpRequest request = transport.requests.getFirst();
+        assertEquals("PATCH", request.method());
+        assertEquals(ENDPOINT + "/v1/machines/" + ID, request.uri().toString());
+        assertEquals("resize-" + ID + "-100", request.headers().firstValue("Idempotency-Key").orElseThrow());
+        assertEquals("{\"persistentDiskGiB\":100,\"metadata\":null}", readBody(request));
+        for (String invalid : List.of(machine(ID, "fixture-agent"), resized.replace(ID, OTHER_ID),
+                resized.replace("100", "\"100\""))) {
+            var rejected = new RecordingClient();
+            rejected.reply(200, "{}");
+            rejected.reply(200, invalid);
+            assertThrows(IOException.class, () -> client(rejected).resizeDisk(ID, 100));
+            assertEquals(2, rejected.requests.size());
+        }
+        var refused = new RecordingClient();
+        refused.reply(409, "{}");
+        assertThrows(InstaboxClient.ApiException.class, () -> client(refused).resizeDisk(ID, 100));
+        assertEquals(1, refused.requests.size());
+    }
+
     @Test public void listingReadsEveryPageBeforeReturningAnOwnedMachine() throws Exception {
         RecordingClient transport = new RecordingClient();
         transport.reply(200, "{\"machines\":[" + machine(ID, "fixture-agent") + "],\"nextCursor\":\"next + page\"}");

@@ -15,6 +15,7 @@ import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import jenkins.model.Jenkins;
 import org.kohsuke.stapler.DataBoundConstructor;
+import org.kohsuke.stapler.DataBoundSetter;
 
 /** A bounded cloud whose agents each execute one build. */
 public final class InstaboxCloud extends Cloud {
@@ -29,6 +30,7 @@ public final class InstaboxCloud extends Cloud {
     private final int memoryMiB;
     private final int diskGiB;
     private final int maxRunMinutes;
+    private int resizeDiskGiB;
     private transient Map<String, Long> pending;
 
     @DataBoundConstructor
@@ -76,6 +78,10 @@ public final class InstaboxCloud extends Cloud {
     public int getVcpus() { return vcpus; }
     public int getMemoryMiB() { return memoryMiB; }
     public int getDiskGiB() { return diskGiB; }
+    public int getResizeDiskGiB() { return resizeDiskGiB; }
+    @DataBoundSetter public void setResizeDiskGiB(int value) {
+        resizeDiskGiB = value == 0 ? 0 : range(value, diskGiB + 1, 1024, "resized disk");
+    }
     public int getMaxRunMinutes() { return maxRunMinutes; }
 
     @Override public boolean canProvision(Label requested) {
