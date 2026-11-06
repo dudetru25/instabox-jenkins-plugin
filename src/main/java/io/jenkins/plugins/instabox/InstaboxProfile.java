@@ -1,0 +1,83 @@
+package io.jenkins.plugins.instabox;
+
+import static io.jenkins.plugins.instabox.InstaboxValidation.*;
+
+import hudson.Extension;
+import hudson.model.AbstractDescribableImpl;
+import hudson.model.Descriptor;
+import hudson.model.Label;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.Set;
+import org.kohsuke.stapler.DataBoundConstructor;
+
+/** Administrator-owned machine and launch settings. Labels describe actual worker capabilities. */
+public final class InstaboxProfile extends AbstractDescribableImpl<InstaboxProfile> {
+    private final String name;
+    private final String labels;
+    private final String template;
+    private final int vcpus;
+    private final int memoryMiB;
+    private final String remoteFs;
+    private final String tempDirectory;
+    private final String javaExecutable;
+    private final String initializationCommand;
+    private final int maxAgents;
+    private final int maxRunMinutes;
+    private final int provisioningTimeoutMinutes;
+    private final int bootstrapTimeoutSeconds;
+
+    @DataBoundConstructor
+    public InstaboxProfile(String name, String labels, String template, int vcpus, int memoryMiB,
+            String remoteFs, String tempDirectory, String javaExecutable, String initializationCommand,
+            int maxAgents, int maxRunMinutes, int provisioningTimeoutMinutes, int bootstrapTimeoutSeconds) {
+        this.name = required(name, "profile name");
+        if (!this.name.matches("[A-Za-z0-9_.-]{1,64}")) throw new IllegalArgumentException("Invalid profile name");
+        this.labels = required(labels, "profile labels");
+        String[] atoms = this.labels.split("\\s+");
+        if (Arrays.stream(atoms).anyMatch(atom -> !atom.matches("[A-Za-z0-9_.-]+"))
+                || new HashSet<>(Arrays.asList(atoms)).size() != atoms.length) {
+            throw new IllegalArgumentException("Use distinct label atoms separated by spaces");
+        }
+        this.template = validateTemplate(template);
+        validateSize(vcpus, memoryMiB);
+        this.vcpus = vcpus;
+        this.memoryMiB = memoryMiB;
+        this.remoteFs = validatePath(remoteFs);
+        this.tempDirectory = validatePath(tempDirectory);
+        this.javaExecutable = required(javaExecutable, "Java executable");
+        if (!this.javaExecutable.equals("java")) validatePath(this.javaExecutable);
+        this.initializationCommand = required(initializationCommand, "initialization command");
+        this.maxAgents = range(maxAgents, 0, 20, "profile agent limit");
+        this.maxRunMinutes = range(maxRunMinutes, 5, 120, "runtime limit");
+        this.provisioningTimeoutMinutes = range(provisioningTimeoutMinutes, 1, 60, "provisioning timeout");
+        this.bootstrapTimeoutSeconds = range(bootstrapTimeoutSeconds, 1, 600, "bootstrap timeout");
+    }
+
+    public String getName() { return name; }
+    public String getLabels() { return labels; }
+    public String getTemplate() { return template; }
+    public int getVcpus() { return vcpus; }
+    public int getMemoryMiB() { return memoryMiB; }
+    public String getRemoteFs() { return remoteFs; }
+    public String getTempDirectory() { return tempDirectory; }
+    public String getJavaExecutable() { return javaExecutable; }
+    public String getInitializationCommand() { return initializationCommand; }
+    public int getMaxAgents() { return maxAgents; }
+    public int getMaxRunMinutes() { return maxRunMinutes; }
+    public int getProvisioningTimeoutMinutes() { return provisioningTimeoutMinutes; }
+    public int getBootstrapTimeoutSeconds() { return bootstrapTimeoutSeconds; }
+
+    Set<String> labelAtoms() { return Set.of(labels.split("\\s+")); }
+    boolean matches(Label requested) { return requested != null && requested.matches(Label.parse(labels)); }
+
+    private Object readResolve() {
+        return new InstaboxProfile(name, labels, template, vcpus, memoryMiB, remoteFs, tempDirectory,
+                javaExecutable, initializationCommand, maxAgents, maxRunMinutes,
+                provisioningTimeoutMinutes, bootstrapTimeoutSeconds);
+    }
+
+    @Extension public static final class DescriptorImpl extends Descriptor<InstaboxProfile> {
+        @Override public String getDisplayName() { return "Machine profile"; }
+    }
+}

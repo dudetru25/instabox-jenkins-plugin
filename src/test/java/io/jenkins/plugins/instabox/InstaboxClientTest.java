@@ -51,7 +51,9 @@ public class InstaboxClientTest {
         assertEquals("universal", body.getString("templateId"));
         assertEquals(4, body.getInt("vcpus"));
         assertEquals(8192, body.getInt("memMiB"));
-        assertEquals(20, body.getInt("persistentDiskGiB"));
+        assertFalse(body.containsKey("persistentDiskGiB"));
+        assertFalse(body.containsKey("autoSuspendAfterSeconds"));
+        assertFalse(body.containsKey("maxRunMinutes"));
         assertFalse(body.getBoolean("vault"));
         assertTrue(body.getJSONArray("secrets").isEmpty());
         assertTrue(body.getJSONArray("envSecrets").isEmpty());
@@ -83,6 +85,24 @@ public class InstaboxClientTest {
         }
     }
 
+    @Test public void providerDefaultSizeOmitsOptionalFieldsAndKeepsSecretIsolation() throws Exception {
+        var transport = new RecordingClient();
+        transport.reply(202, "{\"machineId\":\"" + ID + "\",\"id\":\"op_00000000000000000000000000\",\"type\":\"create\"}");
+        String request = InstaboxClient.createRequest("fixture-agent", "ci@2026-01-01.1", 0, 0, 15, 600);
+        client(transport).create("fixture-agent", request, "fixture-request");
+        assertEquals(request, readBody(transport.requests.getFirst()));
+        var body = JSONObject.fromObject(request);
+        assertEquals(java.util.Set.of("name", "templateId", "deleteAfterSeconds", "vault", "secrets", "envSecrets"), body.keySet());
+        assertEquals("ci@2026-01-01.1", body.getString("templateId"));
+        assertEquals(2400, body.getInt("deleteAfterSeconds"));
+        assertFalse(body.getBoolean("vault"));
+        assertTrue(body.getJSONArray("secrets").isEmpty());
+        assertTrue(body.getJSONArray("envSecrets").isEmpty());
+        assertThrows(IllegalArgumentException.class,
+                () -> InstaboxClient.createRequest("fixture-agent", "ci", 2, 0, 15, 600));
+        assertEquals(1, transport.requests.size());
+    }
+
     @Test public void listingReadsEveryPageBeforeReturningAnOwnedMachine() throws Exception {
         RecordingClient transport = new RecordingClient();
         transport.reply(200, "{\"machines\":[" + machine(ID, "fixture-agent") + "],\"nextCursor\":\"next + page\"}");
@@ -111,6 +131,11 @@ public class InstaboxClientTest {
         mismatch.reply(200, machine(ID, "another-owner"));
         assertThrows(IOException.class, () -> client(mismatch).deleteOwned(ID, "fixture-agent"));
         assertEquals(1, mismatch.requests.size());
+
+        RecordingClient creating = new RecordingClient();
+        creating.reply(200, machine(ID, "fixture-agent").replace("running", "creating").replace("true", "false"));
+        assertThrows(IOException.class, () -> client(creating).deleteOwned(ID, "fixture-agent"));
+        assertEquals(1, creating.requests.size());
 
         RecordingClient owned = new RecordingClient();
         owned.reply(200, machine(ID, "fixture-agent"));
@@ -229,7 +254,7 @@ public class InstaboxClientTest {
         return "{\"id\":\"" + id + "\",\"name\":\"" + name + "\",\"state\":\"running\",\"runtime\":{\"ready\":true}}";
     }
 
-    private static String readBody(HttpRequest request) {
+    static String readBody(HttpRequest request) {
         CompletableFuture<String> text = new CompletableFuture<>();
         request.bodyPublisher().orElseThrow().subscribe(new Flow.Subscriber<ByteBuffer>() {
             private final java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();

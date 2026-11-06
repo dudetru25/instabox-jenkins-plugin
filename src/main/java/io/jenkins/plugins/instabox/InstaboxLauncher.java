@@ -19,30 +19,31 @@ public final class InstaboxLauncher extends ComputerLauncher {
             throws IOException, InterruptedException {
         if (!(computer.getNode() instanceof InstaboxAgent agent)) throw new IOException("Missing InstaBox node");
         if (agent.isRetiring()) return;
+        if (!agent.isUsed() && !agent.canRetryLaunch()) return;
         if (agent.isUsed()) computer.setAcceptingTasks(false);
         InstaboxClient client = agent.client();
         InstaboxClient.SshToken token = null;
         boolean connected = false;
+        boolean provisioning = true;
         String stage = "machine creation";
         try {
             var machine = agent.ensureMachine(client);
             stage = "machine readiness";
-            long deadline = System.nanoTime() + TimeUnit.MINUTES.toNanos(8);
             while (!machine.ready()) {
-                if (System.nanoTime() >= deadline) throw new IOException("Machine readiness deadline expired");
+                if (System.currentTimeMillis() >= agent.provisioningDeadline()) throw new IOException("Machine readiness deadline expired");
                 if (agent.isRetiring()) throw new IOException("Agent is retiring");
                 TimeUnit.SECONDS.sleep(2);
                 machine = client.get(machine.id()).orElseThrow(() -> new IOException("Owned machine disappeared"));
                 if (!agent.getNodeName().equals(machine.name())) throw new IOException("Machine ownership mismatch");
             }
+            provisioning = false;
             String directory = agent.getRemoteFS();
             if (!agent.isPrepared()) {
                 listener.getLogger().println("Preparing owned InstaBox machine");
                 stage = "initialization command";
-                client.execute(machine.id(), agent.initializationCommand(), 300);
+                client.execute(machine.id(), agent.initializationCommand(), agent.bootstrapTimeoutSeconds());
                 stage = "agent directory";
-                client.execute(machine.id(), "mkdir -p '" + directory + "/tmp' && chmod 700 '"
-                        + directory + "' '" + directory + "/tmp'", 30);
+                client.execute(machine.id(), prepareCommand(agent), 30);
                 stage = "agent upload";
                 client.upload(machine.id(), directory + "/agent.jar", new Slave.JnlpJar("agent.jar").readFully());
                 agent.markPrepared();
@@ -56,12 +57,12 @@ public final class InstaboxLauncher extends ComputerLauncher {
             if (!connection.authenticateWithNone(token.token())) throw new IOException("SSH gateway rejected authentication");
             stage = "agent channel";
             Session session = connection.openSession();
-            session.execCommand("cd '" + directory + "' && export TMPDIR='" + directory
-                    + "/tmp' && exec java -Djava.io.tmpdir='" + directory + "/tmp' -jar agent.jar -workDir '" + directory + "'");
+            session.execCommand(launchCommand(agent));
             session.pipeStderr(new java.io.FilterOutputStream(listener.getLogger()) {
                 @Override public void close() throws IOException { flush(); }
             });
             computer.setChannel(session.getStdout(), session.getStdin(), listener.getLogger(), null);
+            agent.markConnected();
             connected = true;
             listener.getLogger().println("InstaBox agent connected");
         } catch (IOException error) {
@@ -70,14 +71,40 @@ public final class InstaboxLauncher extends ComputerLauncher {
                     ? "HTTP " + api.statusCode() : error.getClass().getSimpleName();
             listener.error("InstaBox agent launch failed during " + stage + " (" + failure
                     + "); retaining ownership until cleanup completes");
+            if (provisioning && agent.deferLaunchFailure(error)) {
+                listener.getLogger().println("Provisioning identity retained; retry delayed for one minute");
+                return;
+            }
+            var cloud = jenkins.model.Jenkins.get().getCloud(agent.getCloudName());
+            if (cloud instanceof InstaboxCloud instabox) {
+                instabox.recordLaunchFailure(agent.getProfileName(), stage + " (" + failure + ")");
+            }
             agent.terminate();
             throw new IOException("InstaBox agent launch failed");
+        } catch (InterruptedException interrupted) {
+            agent.terminate();
+            throw interrupted;
         } finally {
             if (!connected && connection != null) { connection.close(); connection = null; }
             if (!connected && token != null && agent.getMachineId() != null) {
                 client.revokeToken(agent.getMachineId(), token.tokenId());
             }
         }
+    }
+
+    static String prepareCommand(InstaboxAgent agent) {
+        String directory = InstaboxValidation.validatePath(agent.getRemoteFS());
+        String temporary = InstaboxValidation.validatePath(agent.tempDirectory());
+        return "mkdir -p '" + directory + "' '" + temporary + "' && chmod 700 '" + directory + "' '" + temporary + "'";
+    }
+
+    static String launchCommand(InstaboxAgent agent) {
+        String directory = InstaboxValidation.validatePath(agent.getRemoteFS());
+        String temporary = InstaboxValidation.validatePath(agent.tempDirectory());
+        String java = agent.javaExecutable();
+        if (!"java".equals(java)) InstaboxValidation.validatePath(java);
+        return "cd '" + directory + "' && export TMPDIR='" + temporary + "' && exec '" + java
+                + "' -Djava.io.tmpdir='" + temporary + "' -jar agent.jar -workDir '" + directory + "'";
     }
 
     static String fingerprint(byte[] key) throws IOException {
