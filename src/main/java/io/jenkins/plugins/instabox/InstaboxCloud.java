@@ -35,7 +35,7 @@ public final class InstaboxCloud extends Cloud {
     private transient Map<String, Pending> pending;
     private transient Map<String, Failure> failures;
     private record Pending(String profile, long createdAt) {}
-    private record Failure(long retryAt, String reason) {}
+    private record Failure(long retryAt, boolean requiresReconfiguration, String reason) {}
 
     @DataBoundConstructor
     public InstaboxCloud(String name, String endpoint, String credentialsId, int maxAgents,
@@ -145,7 +145,7 @@ public final class InstaboxCloud extends Cloud {
         long now = System.currentTimeMillis();
         Failure failure = failures.get(profile.getName());
         // Never spill to another matching profile when the selected one is unavailable.
-        if (failure != null && now < failure.retryAt()) return List.of();
+        if (failure != null && (failure.requiresReconfiguration() || now < failure.retryAt())) return List.of();
         Jenkins jenkins = Jenkins.get();
         pending.entrySet().removeIf(entry -> jenkins.getNode(entry.getKey()) != null
                 || now - entry.getValue().createdAt() > 300_000);
@@ -179,8 +179,20 @@ public final class InstaboxCloud extends Cloud {
 
     synchronized void recordLaunchFailure(String profile, String reason) {
         if (failures == null) failures = new HashMap<>();
-        failures.put(profile, new Failure(System.currentTimeMillis() + 60_000,
+        Failure previous = failures.get(profile);
+        if (previous != null && previous.requiresReconfiguration()) return;
+        failures.put(profile, new Failure(System.currentTimeMillis() + 60_000, false,
                 "Profile " + profile + ": " + reason + "; retry delayed for one minute"));
+    }
+
+    synchronized void recordConfigurationFailure(InstaboxAgent agent, String stage) {
+        InstaboxProfile profile = profiles.stream().filter(value -> value.getName().equals(agent.getProfileName()))
+                .findFirst().orElse(null);
+        // An old launch must not block a profile whose settings have already been corrected.
+        if (profile == null || !agent.matchesLaunchSettings(profile)) return;
+        if (failures == null) failures = new HashMap<>();
+        failures.put(profile.getName(), new Failure(0, true, "Profile " + profile.getName() + ": " + stage
+                + " failed; automatic provisioning stopped. Save the cloud configuration to retry"));
     }
 
     public synchronized String getProvisioningProblem() {
@@ -188,7 +200,10 @@ public final class InstaboxCloud extends Cloud {
     }
 
     synchronized void clearFailure(String profile) {
-        if (failures != null) failures.remove(profile);
+        if (failures != null) {
+            Failure previous = failures.get(profile);
+            if (previous != null && !previous.requiresReconfiguration()) failures.remove(profile);
+        }
     }
 
     @Extension public static final class DescriptorImpl extends Descriptor<Cloud> {

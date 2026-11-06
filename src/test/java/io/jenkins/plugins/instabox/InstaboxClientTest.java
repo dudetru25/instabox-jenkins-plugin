@@ -231,12 +231,19 @@ public class InstaboxClientTest {
         assertEquals(60, body.getInt("timeoutSeconds"));
         for (String failed : List.of(successful.replace("\"exitCode\":0", "\"exitCode\":1"),
                 successful.replace("\"timedOut\":false", "\"timedOut\":true"),
-                successful.replace("\"truncated\":false", "\"truncated\":true"), "{}")) {
+                successful.replace("\"truncated\":false", "\"truncated\":true"))) {
             RecordingClient rejected = new RecordingClient();
             rejected.reply(200, failed);
-            IOException error = assertThrows(IOException.class, () -> client(rejected).execute(ID, "java -version", 60));
+            IOException error = assertThrows(InstaboxClient.PreparationFailedException.class,
+                    () -> client(rejected).execute(ID, "java -version", 60));
             assertFalse(error.toString().contains("private output"));
+            assertEquals(1, rejected.requests.size());
         }
+        RecordingClient malformed = new RecordingClient();
+        malformed.reply(200, "{}");
+        IOException invalid = assertThrows(IOException.class, () -> client(malformed).execute(ID, "java -version", 60));
+        assertFalse(invalid instanceof InstaboxClient.PreparationFailedException);
+        assertEquals(1, malformed.requests.size());
     }
 
     @Test public void invalidOriginsAndIdentifiersDoNotSendRequests() {

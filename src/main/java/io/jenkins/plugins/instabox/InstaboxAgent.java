@@ -138,8 +138,6 @@ public final class InstaboxAgent extends AbstractCloudSlave {
             try {
                 machine = client.create(getNodeName(), createRequest, getNodeName());
                 rememberMachine(machine);
-                var cloud = Jenkins.get().getCloud(cloudName);
-                if (cloud instanceof InstaboxCloud instabox) instabox.clearFailure(profileName);
             } catch (InstaboxClient.ApiException error) {
                 if (List.of(400, 401, 403, 422).contains(error.statusCode())) {
                     // A rejection cannot resolve a previous ambiguous attempt (for example, a revoked key).
@@ -180,6 +178,15 @@ public final class InstaboxAgent extends AbstractCloudSlave {
     }
 
     boolean isPrepared() { return prepared; }
+    boolean matchesLaunchSettings(InstaboxProfile profile) {
+        return profileName.equals(profile.getName()) && template.equals(profile.getTemplate())
+                && vcpus == profile.getVcpus() && memoryMiB == profile.getMemoryMiB()
+                && InstaboxValidation.legacyPath(getRemoteFS()).equals(profile.getRemoteFs())
+                && tempDirectory.equals(profile.getTempDirectory()) && javaExecutable.equals(profile.getJavaExecutable())
+                && initializationCommand.equals(profile.getInitializationCommand())
+                && provisioningTimeoutMinutes == profile.getProvisioningTimeoutMinutes()
+                && bootstrapTimeoutSeconds == profile.getBootstrapTimeoutSeconds();
+    }
     synchronized void markPrepared() throws IOException { prepared = true; save(); }
     synchronized void markConnected() throws IOException {
         if (connectedAt == 0) { connectedAt = System.currentTimeMillis(); save(); }

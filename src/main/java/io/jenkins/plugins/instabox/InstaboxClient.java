@@ -264,8 +264,12 @@ public final class InstaboxClient {
         string(result, "stdout");
         string(result, "stderr");
         if (integer(result, "exitCode") != 0 || bool(result, "timedOut") || bool(result, "truncated")) {
-            throw new IOException("InstaBox agent preparation did not complete successfully");
+            throw new PreparationFailedException();
         }
+    }
+
+    static final class PreparationFailedException extends IOException {
+        PreparationFailedException() { super("InstaBox agent preparation did not complete successfully"); }
     }
 
     private byte[] call(String method, String path, byte[] body, String contentType, String idempotencyKey,

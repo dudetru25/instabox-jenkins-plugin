@@ -81,6 +81,15 @@ resize is not implemented. The provider remains authoritative for allowed
 templates and CPU/memory pairs. Rejections are visible in cloud configuration
 and delay provisioning for that profile by one minute.
 
+A completed preparation command that fails, times out, or has truncated output
+stops automatic provisioning for that profile. Existing machines retain their
+owned cleanup path, and other profiles remain available. Correct the preparation
+settings and save the cloud configuration to retry. These failure records are
+in memory, so a controller restart also permits a new attempt. A successful
+connection clears temporary backoff diagnostics but does not clear a preparation
+block raised by another launch. Keep initialization minimal; run larger toolchain
+setup in admitted build steps with logs and cleanup time.
+
 An uncertain create retains its node and exact request for a later launch retry.
 Cancellation reconciles the same identity before owned deletion. Cleanup never
 releases an unresolved ownership record merely because a listing is empty.

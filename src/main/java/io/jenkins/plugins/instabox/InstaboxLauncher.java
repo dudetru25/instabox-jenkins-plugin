@@ -63,6 +63,8 @@ public final class InstaboxLauncher extends ComputerLauncher {
             });
             computer.setChannel(session.getStdout(), session.getStdin(), listener.getLogger(), null);
             agent.markConnected();
+            var cloud = jenkins.model.Jenkins.get().getCloud(agent.getCloudName());
+            if (cloud instanceof InstaboxCloud instabox) instabox.clearFailure(agent.getProfileName());
             connected = true;
             listener.getLogger().println("InstaBox agent connected");
         } catch (IOException error) {
@@ -77,7 +79,11 @@ public final class InstaboxLauncher extends ComputerLauncher {
             }
             var cloud = jenkins.model.Jenkins.get().getCloud(agent.getCloudName());
             if (cloud instanceof InstaboxCloud instabox) {
-                instabox.recordLaunchFailure(agent.getProfileName(), stage + " (" + failure + ")");
+                if (error instanceof InstaboxClient.PreparationFailedException) {
+                    instabox.recordConfigurationFailure(agent, stage);
+                } else {
+                    instabox.recordLaunchFailure(agent.getProfileName(), stage + " (" + failure + ")");
+                }
             }
             agent.terminate();
             throw new IOException("InstaBox agent launch failed");

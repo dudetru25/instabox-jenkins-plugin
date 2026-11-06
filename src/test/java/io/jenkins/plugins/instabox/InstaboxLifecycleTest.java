@@ -211,6 +211,34 @@ public class InstaboxLifecycleTest {
         assertSame(node, jenkins.jenkins.getNode(node.getNodeName()));
     }
 
+    @Test public void failedPreparationStopsReprovisioningUntilConfigurationIsSaved() throws Exception {
+        var cloud = new InstaboxCloud("fixture-preparation", "https://provider.invalid", "fixture-credential", 2,
+                List.of(profile("build", "cloud android-build", 0), profile("device", "cloud android-device", 0)));
+        jenkins.jenkins.clouds.add(cloud);
+        var node = new InstaboxAgent("instabox-fixture-preparation", cloud, cloud.getProfiles().getFirst());
+        node.setRetentionStrategy(RetentionStrategy.NOOP);
+        node.setLauncher(new hudson.slaves.JNLPLauncher());
+        jenkins.jenkins.addNode(node);
+        cloud.recordConfigurationFailure(node, "initialization command");
+        assertTrue(cloud.provision(Label.get("android-build"), 1).isEmpty());
+        // A concurrent launch succeeding or reporting a transient error must not lift the block.
+        cloud.clearFailure("build");
+        cloud.recordLaunchFailure("build", "SSH connection");
+        assertTrue(cloud.provision(Label.get("android-build"), 1).isEmpty());
+        assertTrue(cloud.getProvisioningProblem().contains("automatic provisioning stopped"));
+        assertEquals(1, cloud.provision(Label.get("android-device"), 1).size());
+        var replacement = jenkins.configRoundtrip(cloud);
+        assertEquals("", replacement.getProvisioningProblem());
+        assertEquals(1, replacement.provision(Label.get("android-build"), 1).size());
+        var correctedProfile = new InstaboxProfile("build", "cloud android-build", "ci@2026-01-01.1", 2, 4096,
+                "/work/fixture-agent", "/work/fixture-tmp", "/opt/jdk/bin/java", "java -version && true", 0, 15, 10, 300);
+        var corrected = new InstaboxCloud(cloud.name, cloud.getEndpoint(), cloud.getCredentialsId(), 2,
+                List.of(correctedProfile));
+        corrected.recordConfigurationFailure(node, "initialization command");
+        assertEquals("", corrected.getProvisioningProblem());
+        assertEquals(1, corrected.provision(Label.get("android-build"), 1).size());
+    }
+
     @Test public void invalidProfilesCannotReachProvisioning() {
         for (String path : List.of("/", "/tmp", "/work/../agent", "/work/./agent", "/work/agent'", "/work/agent;id")) {
             assertThrows(IllegalArgumentException.class, () -> new InstaboxProfile("fixture", "cloud build",
