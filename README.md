@@ -43,6 +43,11 @@ It does not spill into a later matching profile. Active machines and pending
 provisions both count toward the shared cloud limit. Removing a profile does
 not remove the ownership settings saved on an existing node.
 
+The shared agent limit applies to one configured cloud. Separate clouds have
+independent limits, even when they share credentials. Put profiles in the same
+cloud when they need one aggregate machine limit. Cross-cloud limits remain a
+site admission responsibility.
+
 ### Repository lanes
 
 Use native Jenkinsfile stage agents or sequential `node` blocks. These example
@@ -60,6 +65,13 @@ labels. Put a workload label in every lane request. Labels control eligibility,
 not access permissions or provider priority. A cloud-only request can provision
 its first agent without consuming homelab capacity. Jenkins retains scheduling,
 logs, artifacts, and results. The plugin does not route to other cloud plugins.
+
+Labels allocate eligible agents; they do not reserve shared CPU or memory budgets.
+Sites requiring resource admission must enter their trusted Pipeline path before
+executing workloads. The site integration owns recipe parsing, pinned runtime
+setup, workload CPU/memory/swap enforcement, cleanup reserves, and result reporting.
+A larger VM can host a smaller admitted workload budget. Adding a profile does
+not install that runtime or connect it to the site's admission controls.
 
 Compile Android APK/AAB artifacts on a Linux build profile. Archive or stash the
 APK, release that agent, then retrieve the APK on an Android device-test profile.
@@ -112,6 +124,15 @@ Operators managing multiple profiles or custom launch settings must use
 when it would discard those settings. Migrate these scripts with external YAML
 before adopting profile-based configuration. No site configuration changes are
 made by installing the plugin alone.
+
+Profile XML is a forward migration. A plugin rollback also requires its matching
+reviewed cloud configuration from source control. Retaining an older HPI does not
+restore the earlier flat configuration.
+
+Controller restart recovery retains provisioning identity and owned-resource
+cleanup. Active Pipeline resumption on a used agent is outside this iteration's
+contract. Used agents stop accepting tasks after reconnect. Retried builds must
+use a fresh allocation and restore their inputs through checkout or artifacts.
 
 Provider credentials stay on the controller. Machines receive no personal vault or
 provider secret injection. Machine creation and API operations use bounded deadlines.
