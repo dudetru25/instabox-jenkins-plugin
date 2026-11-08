@@ -49,7 +49,8 @@ class Jenkins:
         self.root = https_url(root).rstrip("/")
         self.admission = child_url(self.root, admission)
         require(self.admission.endswith("/buildWithParameters"), "invalid_admission_url")
-        require(":" in auth and not any(c in auth for c in "\r\n\0"), "missing_jenkins_auth")
+        require(":" in auth and all(auth.split(":", 1)) and not any(c in auth for c in "\r\n\0"),
+                "missing_jenkins_auth")
         self.auth = "Basic " + base64.b64encode(auth.encode()).decode()
         client_id = os.environ.get("CF_ACCESS_CLIENT_ID", "")
         client_secret = os.environ.get("CF_ACCESS_CLIENT_SECRET", "")

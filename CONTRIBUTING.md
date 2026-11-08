@@ -20,7 +20,8 @@ Never delete a machine without verified ownership.
 ## Checks
 
 Run `bash ci/check.sh` through the approved Jenkins queue and workers.
-It runs Maven `clean verify` with Java 21 and produces `target/instabox.hpi`.
+It requires Python 3.9 or newer and Java 21. It checks the package bridge, then
+runs Maven `clean verify` and produces `target/instabox.hpi`.
 The Jenkinsfile loads the administrator-selected `INSTABOX_PLUGIN_CI_LIBRARY`
 and calls its `checkJenkinsPlugin()` admission entry point. The integration owns
 source admission, resource budgets, result reporting, and cleanup.

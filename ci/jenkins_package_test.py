@@ -72,6 +72,16 @@ class PackageTests(unittest.TestCase):
                     self.client.submit(request)
                 self.assertEqual(1, post.call_count)
 
+    def test_missing_or_partial_credentials_fail_before_admission(self):
+        for auth in ("", ":", "fixture:", ":synthetic-token", "fixture:token\n"):
+            with self.subTest(auth=auth), self.assertRaises(bridge.PackageError):
+                bridge.Jenkins(self.root, self.admission, auth)
+        for client_id, client_secret in (("fixture-id", ""), ("", "synthetic-secret")):
+            with patch.dict(bridge.os.environ, {"CF_ACCESS_CLIENT_ID": client_id,
+                                               "CF_ACCESS_CLIENT_SECRET": client_secret}):
+                with self.assertRaises(bridge.PackageError):
+                    bridge.Jenkins(self.root, self.admission, "fixture:synthetic-token")
+
     def test_cancellation_targets_only_the_submitted_admission(self):
         queue = self.root + "/queue/item/11/"
         run = self.root + "/job/admission/8/"
