@@ -8,7 +8,6 @@ import hudson.slaves.SlaveComputer;
 import java.io.IOException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Logger;
-import jenkins.util.Timer;
 
 /** One build per node; failed cleanup remains visible and is retried. */
 public final class InstaboxRetention extends RetentionStrategy<SlaveComputer> implements ExecutorListener {
@@ -34,11 +33,13 @@ public final class InstaboxRetention extends RetentionStrategy<SlaveComputer> im
         return 1;
     }
 
-    private synchronized void retire(SlaveComputer computer, InstaboxAgent agent) {
+    synchronized void retire(SlaveComputer computer, InstaboxAgent agent) {
         if (cleaning == null) cleaning = new AtomicBoolean();
         if (!cleaning.compareAndSet(false, true)) return;
         computer.setAcceptingTasks(false);
-        Timer.get().execute(() -> {
+        try { agent.requestRetirement(); }
+        catch (IOException error) { LOGGER.warning("Cannot persist retirement for " + agent.getNodeName()); }
+        hudson.model.Computer.threadPoolForRemoting.execute(() -> {
             try { agent.terminate(); }
             catch (IOException error) { LOGGER.warning("InstaBox cleanup incomplete for " + agent.getNodeName()); }
             catch (InterruptedException error) { Thread.currentThread().interrupt(); }

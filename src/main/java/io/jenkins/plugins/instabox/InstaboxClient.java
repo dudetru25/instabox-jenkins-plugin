@@ -38,12 +38,7 @@ public final class InstaboxClient {
     }
 
     InstaboxClient(String endpoint, String apiKey, HttpClient http) {
-        URI uri = URI.create(endpoint);
-        if (!"https".equals(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null
-                || uri.getRawQuery() != null || uri.getRawFragment() != null
-                || !(uri.getPath().isEmpty() || "/".equals(uri.getPath()))) {
-            throw new IllegalArgumentException("InstaBox endpoint must be an HTTPS origin");
-        }
+        URI uri = validateEndpoint(endpoint);
         if (apiKey == null || apiKey.isBlank() || apiKey.indexOf('\r') >= 0 || apiKey.indexOf('\n') >= 0) {
             throw new IllegalArgumentException("An API credential is required");
         }
@@ -53,6 +48,24 @@ public final class InstaboxClient {
         this.endpoint = uri.resolve("/");
         this.apiKey = apiKey;
         this.http = http;
+    }
+
+    static URI validateEndpoint(String endpoint) {
+        if (endpoint == null) throw new IllegalArgumentException("An API endpoint is required");
+        URI uri = URI.create(endpoint);
+        if (!"https".equals(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null
+                || uri.getRawQuery() != null || uri.getRawFragment() != null
+                || uri.getPort() == 0 || uri.getPort() > 65535
+                || !(uri.getPath().isEmpty() || "/".equals(uri.getPath()))) {
+            throw new IllegalArgumentException("InstaBox endpoint must be an HTTPS origin");
+        }
+        return uri;
+    }
+
+    static void requireTemplate(String template) {
+        if (template == null || !template.matches("[a-z0-9][a-z0-9.@_-]{0,127}")) {
+            throw new IllegalArgumentException("Invalid machine template reference");
+        }
     }
 
     public record Machine(String id, String name, String state, boolean ready, String creationOperationId) {
@@ -75,11 +88,9 @@ public final class InstaboxClient {
     public Machine create(String name, String template, int vcpus, int memoryMiB, int diskGiB,
             int maxRunMinutes, String idempotencyKey) throws IOException, InterruptedException {
         requireName(name);
-        if (template == null || !template.matches("[a-z0-9][a-z0-9.@_-]{0,127}") || vcpus < 1
-                || vcpus > 32 || memoryMiB < 1024 || memoryMiB > 65536 || diskGiB < 1 || diskGiB > 1024
-                || maxRunMinutes < 1 || maxRunMinutes > 120 || idempotencyKey == null
-                || !idempotencyKey.matches("[A-Za-z0-9_-]{1,128}")) {
-            throw new IllegalArgumentException("Invalid machine configuration or provisioning identity");
+        requireTemplate(template);
+        if (vcpus < 1 || vcpus > 32 || memoryMiB < 1024 || memoryMiB > 65536 || diskGiB < 1 || diskGiB > 1024) {
+            throw new IllegalArgumentException("Invalid machine configuration");
         }
         JSONObject body = new JSONObject();
         body.put("name", name);
@@ -87,6 +98,27 @@ public final class InstaboxClient {
         body.put("vcpus", vcpus);
         body.put("memMiB", memoryMiB);
         body.put("persistentDiskGiB", diskGiB);
+        return create(name, body, maxRunMinutes, idempotencyKey);
+    }
+
+    Machine createFromSnapshot(String name, InstaboxMachineConfiguration configuration, int maxRunMinutes,
+            String idempotencyKey) throws IOException, InterruptedException {
+        requireName(name);
+        JSONObject body = new JSONObject();
+        body.put("name", name);
+        body.put("snapshotId", configuration.getSnapshotId());
+        body.put("vcpus", configuration.getVcpus());
+        body.put("memMiB", configuration.getMemoryMiB());
+        // Snapshot creation inherits its included disk. Growth is a separate owned operation.
+        return create(name, body, maxRunMinutes, idempotencyKey);
+    }
+
+    private Machine create(String name, JSONObject body, int maxRunMinutes, String idempotencyKey)
+            throws IOException, InterruptedException {
+        if (maxRunMinutes < 1 || maxRunMinutes > 120 || idempotencyKey == null
+                || !idempotencyKey.matches("[A-Za-z0-9_-]{1,128}")) {
+            throw new IllegalArgumentException("Invalid runtime limit or provisioning identity");
+        }
         body.put("maxRunMinutes", maxRunMinutes);
         body.put("deleteAfterSeconds", Math.min(86400, maxRunMinutes * 60 + 900));
         body.put("autoSuspendAfterSeconds", 300);
@@ -114,28 +146,39 @@ public final class InstaboxClient {
                     || !"create".equals(string(operation, "type"))) throw invalid();
             String state = string(operation, "state");
             if ("succeeded".equals(state)) return;
-            if ("failed".equals(state)) throw new IOException("InstaBox creation operation failed");
+            if ("failed".equals(state)) throw new CreationFailedException();
             if (!Set.of("queued", "running").contains(state)) throw invalid();
         }
         throw new IOException("InstaBox creation operation deadline expired");
+    }
+
+    static final class CreationFailedException extends IOException {
+        CreationFailedException() { super("InstaBox creation operation failed"); }
     }
 
     /** Grows /data on a running machine. Creation accepts only the template disk size. */
     public void resizeDisk(String id, int sizeGiB) throws IOException, InterruptedException {
         requireId(id, "m_");
         if (sizeGiB < 1 || sizeGiB > 1024) throw new IllegalArgumentException("Invalid InstaBox disk size");
+        int current = diskSize(id);
+        if (current == sizeGiB) return;
+        if (current > sizeGiB) throw new IOException("Requested disk size would shrink the owned machine");
         byte[] body = ("{\"persistentDiskGiB\":" + sizeGiB + ",\"metadata\":null}").getBytes(StandardCharsets.UTF_8);
         call("PATCH", "/v1/machines/" + id, body, "application/json", "resize-" + id + "-" + sizeGiB,
                 null, 45, Set.of(200, 202));
         long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MINUTES.toNanos(5);
         while (true) {
-            JSONObject object = json(call("GET", "/v1/machines/" + id, null, null, null, null, 45, Set.of(200)));
-            if (!id.equals(machine(object).id()) || !(object.get("storage") instanceof JSONObject storage)
-                    || !(storage.get("sizeGiB") instanceof Integer size)) throw invalid();
-            if (size == sizeGiB) return;
+            if (diskSize(id) == sizeGiB) return;
             if (System.nanoTime() >= deadline) throw new IOException("InstaBox disk resize deadline expired");
             java.util.concurrent.TimeUnit.SECONDS.sleep(2);
         }
+    }
+
+    private int diskSize(String id) throws IOException, InterruptedException {
+        JSONObject object = json(call("GET", "/v1/machines/" + id, null, null, null, null, 45, Set.of(200)));
+        if (!id.equals(machine(object).id()) || !(object.get("storage") instanceof JSONObject storage)
+                || !(storage.get("sizeGiB") instanceof Integer size) || size < 1) throw invalid();
+        return size;
     }
 
     public Optional<Machine> findByName(String name) throws IOException, InterruptedException {

@@ -8,6 +8,9 @@
   <repositories><repository><id>repo.jenkins-ci.org</id><url>https://repo.jenkins-ci.org/public/</url></repository></repositories>
   <pluginRepositories><pluginRepository><id>repo.jenkins-ci.org</id><url>https://repo.jenkins-ci.org/public/</url></pluginRepository></pluginRepositories>
   <dependencies>
+    <dependency><groupId>org.jenkins-ci.plugins.workflow</groupId><artifactId>workflow-step-api</artifactId><version>724.v538c2362b_dfb_</version></dependency>
+    <dependency><groupId>org.jenkins-ci.plugins.workflow</groupId><artifactId>workflow-job</artifactId><version>1622.vc41c189cb_e5f</version><scope>test</scope></dependency>
+    <dependency><groupId>org.jenkins-ci.plugins.workflow</groupId><artifactId>workflow-cps</artifactId><version>4403.v471713a_cea_19</version><scope>test</scope></dependency>
     <dependency><groupId>org.jenkins-ci.plugins</groupId><artifactId>credentials</artifactId><version>1514.vb_01eb_014e7d4</version></dependency>
     <dependency><groupId>org.jenkins-ci.plugins</groupId><artifactId>plain-credentials</artifactId><version>199.v9f8e1f741799</version></dependency>
     <dependency><groupId>org.jenkins-ci.plugins</groupId><artifactId>trilead-api</artifactId><version>2.284.v1974ea_324382</version></dependency>

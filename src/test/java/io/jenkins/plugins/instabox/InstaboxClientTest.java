@@ -84,28 +84,63 @@ public class InstaboxClientTest {
     }
 
     @Test public void diskResizeRequiresProviderReadBackOfTheOwnedMachine() throws Exception {
-        String resized = machine(ID, "fixture-agent").replace("}}", "},\"storage\":{\"sizeGiB\":100}}");
-        RecordingClient transport = new RecordingClient();
-        transport.reply(202, "{}");
-        transport.reply(200, resized);
-        client(transport).resizeDisk(ID, 100);
-        HttpRequest request = transport.requests.getFirst();
-        assertEquals("PATCH", request.method());
-        assertEquals(ENDPOINT + "/v1/machines/" + ID, request.uri().toString());
-        assertEquals("resize-" + ID + "-100", request.headers().firstValue("Idempotency-Key").orElseThrow());
-        assertEquals("{\"persistentDiskGiB\":100,\"metadata\":null}", readBody(request));
+        String initial = machine(ID, "fixture-agent").replace("}}", "},\"storage\":{\"sizeGiB\":20}}");
+        for (int target : List.of(100, 200)) {
+            RecordingClient transport = new RecordingClient();
+            transport.reply(200, initial);
+            transport.reply(202, "{}");
+            transport.reply(200, initial.replace(":20", ":" + target));
+            client(transport).resizeDisk(ID, target);
+            HttpRequest request = transport.requests.get(1);
+            assertEquals(List.of("GET", "PATCH", "GET"), transport.requests.stream().map(HttpRequest::method).toList());
+            assertEquals(ENDPOINT + "/v1/machines/" + ID, request.uri().toString());
+            assertEquals("resize-" + ID + "-" + target, request.headers().firstValue("Idempotency-Key").orElseThrow());
+            assertEquals("{\"persistentDiskGiB\":" + target + ",\"metadata\":null}", readBody(request));
+        }
+        String resized = initial.replace(":20", ":100");
         for (String invalid : List.of(machine(ID, "fixture-agent"), resized.replace(ID, OTHER_ID),
                 resized.replace("100", "\"100\""))) {
             var rejected = new RecordingClient();
-            rejected.reply(200, "{}");
             rejected.reply(200, invalid);
             assertThrows(IOException.class, () -> client(rejected).resizeDisk(ID, 100));
-            assertEquals(2, rejected.requests.size());
+            assertEquals(1, rejected.requests.size());
         }
         var refused = new RecordingClient();
+        refused.reply(200, initial);
         refused.reply(409, "{}");
         assertThrows(InstaboxClient.ApiException.class, () -> client(refused).resizeDisk(ID, 100));
-        assertEquals(1, refused.requests.size());
+        assertEquals(2, refused.requests.size());
+    }
+
+    @Test public void diskResizeRetryDoesNotShrinkOrRepeatCompletedGrowth() throws Exception {
+        String current = machine(ID, "fixture-agent").replace("}}", "},\"storage\":{\"sizeGiB\":200}}");
+        var complete = new RecordingClient();
+        complete.reply(200, current);
+        client(complete).resizeDisk(ID, 200);
+        assertEquals(List.of("GET"), complete.requests.stream().map(HttpRequest::method).toList());
+        var shrink = new RecordingClient();
+        shrink.reply(200, current);
+        assertThrows(IOException.class, () -> client(shrink).resizeDisk(ID, 100));
+        assertEquals(List.of("GET"), shrink.requests.stream().map(HttpRequest::method).toList());
+    }
+
+    @Test public void snapshotCreationAppliesRequestedSizeWithoutSendingDiskOrTemplateOverrides() throws Exception {
+        var configuration = InstaboxMachineConfiguration.fromMap(Map.of("schemaVersion", 1,
+                "snapshotId", "sn_00000000000000000000000000", "vcpus", 8, "memoryMiB", 16384, "diskGiB", 200));
+        var transport = new RecordingClient();
+        transport.reply(202, "{\"machineId\":\"" + ID + "\",\"id\":\"op_00000000000000000000000000\",\"type\":\"create\"}");
+        assertEquals(ID, client(transport).createFromSnapshot("fixture-snapshot", configuration, 60, "fixture-request").id());
+        var request = transport.requests.getFirst();
+        var body = JSONObject.fromObject(readBody(request));
+        assertEquals(java.util.Set.of("name", "snapshotId", "vcpus", "memMiB", "maxRunMinutes", "deleteAfterSeconds",
+                "autoSuspendAfterSeconds", "vault", "secrets", "envSecrets"), body.keySet());
+        assertEquals("sn_00000000000000000000000000", body.getString("snapshotId"));
+        assertEquals(8, body.getInt("vcpus"));
+        assertEquals(16384, body.getInt("memMiB"));
+        assertFalse(body.getBoolean("vault"));
+        assertTrue(body.getJSONArray("secrets").isEmpty());
+        assertTrue(body.getJSONArray("envSecrets").isEmpty());
+        assertEquals("fixture-request", request.headers().firstValue("Idempotency-Key").orElseThrow());
     }
 
     @Test public void listingReadsEveryPageBeforeReturningAnOwnedMachine() throws Exception {
@@ -242,7 +277,8 @@ public class InstaboxClientTest {
     @Test public void invalidOriginsAndIdentifiersDoNotSendRequests() {
         RecordingClient transport = new RecordingClient();
         for (String endpoint : List.of("http://provider.invalid", "https://user:password@provider.invalid",
-                "https://provider.invalid/path", "https://provider.invalid/?token=secret", "https://provider.invalid/#fragment")) {
+                "https://provider.invalid/path", "https://provider.invalid/?token=secret", "https://provider.invalid/#fragment",
+                "https://provider.invalid:0", "https://provider.invalid:65536")) {
             assertThrows(IllegalArgumentException.class, () -> new InstaboxClient(endpoint, CREDENTIAL, transport));
         }
         assertThrows(IllegalArgumentException.class, () -> client(transport).get("../other"));
@@ -254,7 +290,7 @@ public class InstaboxClientTest {
         return "{\"id\":\"" + id + "\",\"name\":\"" + name + "\",\"state\":\"running\",\"runtime\":{\"ready\":true}}";
     }
 
-    private static String readBody(HttpRequest request) {
+    static String readBody(HttpRequest request) {
         CompletableFuture<String> text = new CompletableFuture<>();
         request.bodyPublisher().orElseThrow().subscribe(new Flow.Subscriber<ByteBuffer>() {
             private final java.io.ByteArrayOutputStream bytes = new java.io.ByteArrayOutputStream();
@@ -271,13 +307,14 @@ public class InstaboxClientTest {
     }
 
     /** Exercises the real request/response boundary without changing TLS policy or starting a live provider. */
-    static final class RecordingClient extends HttpClient {
+    static class RecordingClient extends HttpClient {
         private record Reply(int status, String body) {}
         private final ArrayDeque<Reply> replies = new ArrayDeque<>();
         final List<HttpRequest> requests = new ArrayList<>();
         void reply(int status, String body) { replies.add(new Reply(status, body)); }
         @Override
-        public <T> HttpResponse<T> send(HttpRequest request, HttpResponse.BodyHandler<T> handler) {
+        public <T> HttpResponse<T> send(HttpRequest request, HttpResponse.BodyHandler<T> handler)
+                throws IOException, InterruptedException {
             requests.add(request);
             Reply reply = replies.remove();
             HttpResponse.BodySubscriber<T> subscriber = handler.apply(new HttpResponse.ResponseInfo() {

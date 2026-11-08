@@ -76,6 +76,9 @@ public final class InstaboxLauncher extends ComputerLauncher {
                     + "); retaining ownership until cleanup completes");
             agent.terminate();
             throw new IOException("InstaBox agent launch failed");
+        } catch (InterruptedException interrupted) {
+            agent.requestRetirement();
+            throw interrupted;
         } finally {
             if (!connected && connection != null) { connection.close(); connection = null; }
             if (!connected && token != null && agent.getMachineId() != null) {

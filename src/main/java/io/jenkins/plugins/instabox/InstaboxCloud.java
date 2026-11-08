@@ -39,15 +39,12 @@ public final class InstaboxCloud extends Cloud {
             int diskGiB, int maxRunMinutes) {
         super(required(name, "name"));
         this.endpoint = required(endpoint, "API endpoint");
-        var uri = java.net.URI.create(endpoint);
-        if (!"https".equals(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null
-                || uri.getQuery() != null || uri.getFragment() != null) {
-            throw new IllegalArgumentException("API endpoint must be HTTPS without credentials, query or fragment");
-        }
+        InstaboxClient.validateEndpoint(this.endpoint);
         this.credentialsId = required(credentialsId, "credential reference");
         this.label = required(label, "label");
         if (!label.matches("[A-Za-z0-9_.-]+")) throw new IllegalArgumentException("Use one label atom");
         this.template = required(template, "template");
+        InstaboxClient.requireTemplate(this.template);
         this.remoteFs = required(remoteFs, "remote directory");
         if (!remoteFs.matches("/data/[A-Za-z0-9_./-]+") || remoteFs.contains("..") || remoteFs.equals("/")) {
             throw new IllegalArgumentException("Use an absolute dedicated remote directory");
@@ -91,25 +88,70 @@ public final class InstaboxCloud extends Cloud {
     @Override public synchronized Collection<NodeProvisioner.PlannedNode> provision(Label requested, int excessWorkload) {
         if (!canProvision(requested) || excessWorkload <= 0) return List.of();
         Jenkins jenkins = Jenkins.get();
-        if (pending == null) pending = new HashMap<>();
-        long now = System.currentTimeMillis();
-        // Pending futures have made no provider mutation. Persisted nodes own all external work.
-        pending.entrySet().removeIf(entry -> jenkins.getNode(entry.getKey()) != null || now - entry.getValue() > 300_000);
-        long active = jenkins.getNodes().stream().filter(node -> node instanceof InstaboxAgent agent
-                && name.equals(agent.getCloudName())).count();
-        int count = Math.min(excessWorkload, Math.max(0, maxAgents - (int) active - pending.size()));
+        int count = Math.min(excessWorkload, availableCapacity(jenkins));
         List<NodeProvisioner.PlannedNode> result = new ArrayList<>();
         for (int index = 0; index < count; index++) {
             String nodeName = "instabox-" + UUID.randomUUID();
             try {
                 InstaboxAgent agent = new InstaboxAgent(nodeName, this);
-                pending.put(nodeName, now);
+                pending.put(nodeName, System.currentTimeMillis());
                 result.add(new NodeProvisioner.PlannedNode(nodeName, CompletableFuture.completedFuture(agent), 1));
             } catch (IOException | Descriptor.FormException error) {
                 throw new IllegalStateException("Cannot prepare InstaBox node", error);
             }
         }
         return result;
+    }
+
+    /** Trusted admission calls this once per durable attempt, then allocates node(returnedName). */
+    public synchronized String provisionConfiguredAgent(String requestId, Map<String, ?> configuration)
+            throws IOException, Descriptor.FormException {
+        Jenkins jenkins = Jenkins.get();
+        jenkins.checkPermission(Jenkins.ADMINISTER);
+        if (requestId == null || !requestId.matches("[A-Za-z0-9][A-Za-z0-9_-]{0,127}")) {
+            throw new IllegalArgumentException("A durable admission request ID is required");
+        }
+        InstaboxMachineConfiguration machine = InstaboxMachineConfiguration.fromMap(configuration);
+        String nodeName = configuredNodeName(name, requestId);
+        var existing = jenkins.getNode(nodeName);
+        if (existing != null) {
+            if (!(existing instanceof InstaboxAgent agent) || !name.equals(agent.getCloudName())
+                    || !agent.matchesRequest(requestId, machine)) {
+                throw new IllegalArgumentException("Admission request conflicts with its persisted machine configuration");
+            }
+            if (agent.isRetiring() || agent.isUsed()) throw new IOException("Admission request agent is already used or retiring");
+            return nodeName;
+        }
+        validateConfiguration(machine);
+        if (availableCapacity(jenkins) == 0) throw new CapacityUnavailableException();
+        jenkins.addNode(new InstaboxAgent(nodeName, this, requestId, machine));
+        return nodeName;
+    }
+
+    static String configuredNodeName(String cloudName, String requestId) {
+        return "instabox-" + UUID.nameUUIDFromBytes((cloudName + ":" + requestId)
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    void validateConfiguration(InstaboxMachineConfiguration machine) {
+        if (machine.getVcpus() > vcpus || machine.getMemoryMiB() > memoryMiB
+                || machine.getDiskGiB() > Math.max(diskGiB, resizeDiskGiB)) {
+            throw new IllegalArgumentException("Machine configuration exceeds the cloud CPU, memory or storage ceiling");
+        }
+    }
+
+    public static final class CapacityUnavailableException extends IOException {
+        CapacityUnavailableException() { super("Cloud agent limit reached; defer the unallocated request"); }
+    }
+
+    private int availableCapacity(Jenkins jenkins) {
+        if (pending == null) pending = new HashMap<>();
+        long now = System.currentTimeMillis();
+        // Pending futures have made no provider mutation. Persisted nodes own all external work.
+        pending.entrySet().removeIf(entry -> jenkins.getNode(entry.getKey()) != null || now - entry.getValue() > 300_000);
+        long active = jenkins.getNodes().stream().filter(node -> node instanceof InstaboxAgent agent
+                && name.equals(agent.getCloudName())).count();
+        return Math.max(0, maxAgents - (int) active - pending.size());
     }
 
     @Extension public static final class DescriptorImpl extends Descriptor<Cloud> {
