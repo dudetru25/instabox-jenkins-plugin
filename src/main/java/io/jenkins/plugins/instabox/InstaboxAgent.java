@@ -11,6 +11,7 @@ import jenkins.model.Jenkins;
 import org.jenkinsci.plugins.plaincredentials.StringCredentials;
 
 public final class InstaboxAgent extends AbstractCloudSlave {
+    private static final long serialVersionUID = 1L;
     private final String cloudName;
     private final String endpoint;
     private final String credentialsId;
