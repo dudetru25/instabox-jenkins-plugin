@@ -1,0 +1,93 @@
+import hashlib
+import importlib.util
+import io
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import zipfile
+
+
+spec = importlib.util.spec_from_file_location("package_bridge", Path(__file__).with_name("jenkins-package.py"))
+bridge = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(bridge)
+
+
+class PackageTests(unittest.TestCase):
+    def setUp(self):
+        self.root = "https://jenkins.invalid"
+        self.url = self.root + "/job/fixture/7/"
+        self.admission = self.root + "/job/admission/buildWithParameters"
+        self.sha = "1" * 40
+        self.client = bridge.Jenkins(self.root, self.admission, "fixture:synthetic-token")
+        self.status = {"state": "success", "target_url": self.url}
+        self.build = {"building": False, "result": "SUCCESS",
+                      "actions": [{"parameters": [{"name": "SOURCE_SHA", "value": self.sha}]}],
+                      "artifacts": [{"relativePath": "target/instabox.hpi"}]}
+
+    def package(self):
+        output = io.BytesIO()
+        with zipfile.ZipFile(output, "w") as archive:
+            archive.writestr("META-INF/MANIFEST.MF", "Short-Name: instabox\nPlugin-Version: 0.1.0-SNAPSHOT\n")
+        return output.getvalue()
+
+    def test_verified_package_has_checksum_and_uses_exact_native_artifact(self):
+        package = self.package()
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+                self.client, "json", return_value=self.build), patch.object(
+                self.client, "request", return_value=({}, package)) as request:
+            output = Path(directory) / "package"
+            self.client.collect(self.status, self.sha, output)
+            request.assert_called_once_with(self.url + "artifact/target/instabox.hpi", limit=64 * 1024 * 1024)
+            self.assertEqual(package, (output / "instabox.hpi").read_bytes())
+            self.assertEqual(hashlib.sha256(package).hexdigest() + "  instabox.hpi\n",
+                             (output / "instabox.hpi.sha256").read_text())
+
+    def test_failed_wrong_or_missing_source_never_downloads_a_package(self):
+        for fields in ({"result": "FAILURE"}, {"building": True}, {"actions": []},
+                       {"actions": [{"parameters": [{"name": "SOURCE_SHA", "value": "2" * 40}]}]},
+                       {"artifacts": []}):
+            with self.subTest(fields=fields), patch.object(self.client, "json", return_value=self.build | fields), patch.object(
+                    self.client, "request") as request:
+                with self.assertRaises(bridge.PackageError):
+                    self.client.collect(self.status, self.sha, Path("unused-fixture-output"))
+                request.assert_not_called()
+
+    def test_foreign_or_non_native_status_url_never_receives_credentials(self):
+        for url in ("https://other.invalid/job/fixture/7/", "http://jenkins.invalid/job/fixture/7/",
+                    "https://jenkins.invalid.evil.invalid/job/fixture/7/",
+                    self.root + "/job/fixture/lastSuccessfulBuild/", self.url + "?redirect=1"):
+            with self.subTest(url=url), patch.object(self.client, "json") as request:
+                with self.assertRaises(bridge.PackageError):
+                    self.client.collect({"target_url": url}, self.sha, Path("unused-fixture-output"))
+                request.assert_not_called()
+
+    def test_uncertain_submission_is_not_retried(self):
+        request = {"version": 1, "repository": "https://github.com/fixture/project.git",
+                   "branch": "main", "sourceSha": self.sha, "lane": "check"}
+        for location in ("", "https://other.invalid/queue/item/1/", self.root + "/queue/item/not-an-id/"):
+            with self.subTest(location=location), patch.object(
+                    self.client, "request", return_value=({"Location": location}, b"")) as post:
+                with self.assertRaises(bridge.PackageError):
+                    self.client.submit(request)
+                self.assertEqual(1, post.call_count)
+
+    def test_cancellation_targets_only_the_submitted_admission(self):
+        queue = self.root + "/queue/item/11/"
+        run = self.root + "/job/admission/8/"
+        with patch.object(self.client, "json", return_value={"executable": {"url": run}}):
+            self.assertEqual(run, self.client.admission_run(queue))
+        with patch.object(self.client, "json", return_value={"executable": {"url": self.url}}):
+            with self.assertRaises(bridge.PackageError):
+                self.client.admission_run(queue)
+        with patch.object(self.client, "json", return_value={"building": True}), patch.object(
+                self.client, "request") as request:
+            self.client.cancel(queue, run)
+            request.assert_called_once_with(run + "stop", b"", cancellation=True)
+        with patch.object(self.client, "request") as request:
+            self.client.cancel(queue, None)
+            request.assert_called_once_with(self.root + "/queue/cancelItem?id=11", b"", cancellation=True)
+
+
+if __name__ == "__main__":
+    unittest.main()
