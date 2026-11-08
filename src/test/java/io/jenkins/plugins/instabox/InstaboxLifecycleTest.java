@@ -19,6 +19,13 @@ public class InstaboxLifecycleTest {
                 "universal", "/data/fixture-agent", "java -version", limit, 2, 4096, 20, 15);
     }
 
+    private InstaboxCloud submitCloudForm(InstaboxCloud cloud) throws Exception {
+        try (var browser = jenkins.createWebClient()) {
+            jenkins.submit(browser.goTo(cloud.getUrl() + "configure").getFormByName("config"));
+        }
+        return (InstaboxCloud) jenkins.jenkins.getCloud(cloud.name);
+    }
+
     @Test public void provisionHonorsLabelCapAndPendingNodes() throws Exception {
         InstaboxCloud cloud = cloud(2);
         assertFalse(cloud.canProvision((Label) null));
@@ -171,7 +178,7 @@ public class InstaboxLifecycleTest {
             assertThrows(IllegalArgumentException.class, () -> original.getProfiles().getFirst().setResizeDiskGiB(invalid));
         }
         jenkins.jenkins.clouds.add(original);
-        var submitted = (InstaboxCloud) jenkins.configRoundtrip(original);
+        var submitted = submitCloudForm(original);
         jenkins.jenkins.save();
         jenkins.jenkins.reload();
         var restored = (InstaboxCloud) jenkins.jenkins.getCloud(submitted.name);
@@ -237,7 +244,7 @@ public class InstaboxLifecycleTest {
         assertTrue(cloud.provision(Label.get("android-build"), 1).isEmpty());
         assertTrue(cloud.getProvisioningProblem().contains("automatic provisioning stopped"));
         assertEquals(1, cloud.provision(Label.get("android-device"), 1).size());
-        var replacement = jenkins.configRoundtrip(cloud);
+        var replacement = submitCloudForm(cloud);
         assertEquals("", replacement.getProvisioningProblem());
         assertEquals(1, replacement.provision(Label.get("android-build"), 1).size());
         var correctedProfile = new InstaboxProfile("build", "cloud android-build", "ci@2026-01-01.1", 2, 4096,
@@ -296,7 +303,7 @@ public class InstaboxLifecycleTest {
         replacement.setResizeDiskGiB(readback.getResizeDiskGiB());
         assertEquals("fixture-linux", replacement.getProfiles().getFirst().getLabels());
         jenkins.jenkins.clouds.add(replacement);
-        var submitted = jenkins.configRoundtrip(replacement);
+        var submitted = submitCloudForm(replacement);
         assertEquals(20, submitted.getDiskGiB());
         assertEquals("fixture-linux", submitted.getLabel());
         assertEquals(100, submitted.getResizeDiskGiB());
