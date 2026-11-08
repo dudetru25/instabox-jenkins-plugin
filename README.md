@@ -88,11 +88,12 @@ retain ownership. Failed cleanup keeps the node for reconciliation. Provider exp
 adds a bound if the controller is lost. Active Pipeline resumption on used agents
 is not supported.
 
-The [package workflow](.github/workflows/package.yml) submits builds to an
-administrator-configured Jenkins admission job. Jenkins builds and checks the HPI.
+The [package workflow](.github/workflows/package.yml) submits builds to a standard
+Jenkins job. Jenkins builds and checks the HPI. No homelab service is required.
 The workflow collects successful packages as downloadable artifacts. A manual run
 can also create a prerelease with the HPI and checksum. Configure the bindings in
-[CONTRIBUTING.md](CONTRIBUTING.md) before enabling this route.
+[CONTRIBUTING.md](CONTRIBUTING.md) before enabling this route. Sites can opt into
+their existing admission service through a separate configuration flag.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for build commands, migration, and failure handling.
 This is an independent project, not an official Jenkins or InstaBox product.

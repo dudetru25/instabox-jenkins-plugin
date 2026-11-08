@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Submit one Jenkins admission request and collect its verified HPI."""
+"""Build with Jenkins and collect an HPI. Site admission is optional."""
 import base64
 import hashlib
 import io
@@ -45,10 +45,10 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class Jenkins:
-    def __init__(self, root, admission, auth):
+    def __init__(self, root, submission, auth):
         self.root = https_url(root).rstrip("/")
-        self.admission = child_url(self.root, admission)
-        require(self.admission.endswith("/buildWithParameters"), "invalid_admission_url")
+        self.submission = child_url(self.root, submission)
+        require(self.submission.endswith("/buildWithParameters"), "invalid_submission_url")
         require(":" in auth and all(auth.split(":", 1)) and not any(c in auth for c in "\r\n\0"),
                 "missing_jenkins_auth")
         self.auth = "Basic " + base64.b64encode(auth.encode()).decode()
@@ -76,22 +76,22 @@ class Jenkins:
     def json(self, url):
         return json.loads(self.request(url)[1])
 
-    def submit(self, request):
-        data = urllib.parse.urlencode({"REQUEST": json.dumps(request)}).encode()
-        headers, _ = self.request(self.admission, data)
+    def submit(self, parameters):
+        data = urllib.parse.urlencode(parameters).encode()
+        headers, _ = self.request(self.submission, data)
         location = headers.get("Location", "")
         child_url(self.root, location)
         require(re.fullmatch(re.escape(self.root) + r"/queue/item/[1-9][0-9]*/", location),
                 "uncertain_admission_requires_reconciliation")
         return location
 
-    def admission_run(self, queue):
+    def queued_run(self, queue):
         item = self.json(queue + "api/json")
         require(not item.get("cancelled"), "admission_canceled")
         executable = item.get("executable")
         if executable:
             url = executable["url"]
-            expected = self.admission.removesuffix("buildWithParameters")
+            expected = self.submission.removesuffix("buildWithParameters")
             require(re.fullmatch(re.escape(expected) + r"[1-9][0-9]*/", url), "unexpected_admission_run")
             return url
         return None
@@ -104,8 +104,8 @@ class Jenkins:
             number = queue.rstrip("/").rsplit("/", 1)[1]
             self.request(self.root + "/queue/cancelItem?id=" + number, b"", cancellation=True)
 
-    def collect(self, status, sha, destination):
-        url = child_url(self.root, status.get("target_url", ""))
+    def collect(self, url, sha, destination):
+        child_url(self.root, url)
         relative = url[len(self.root):]
         require(re.fullmatch(r"(?:/job/[A-Za-z0-9_.%-]+)+/[1-9][0-9]*/", relative), "invalid_native_build_url")
         build = self.json(url + "api/json")
@@ -147,30 +147,47 @@ def main():
     require(os.environ["GITHUB_REF"] == "refs/heads/main", "main_branch_required")
     require(re.fullmatch(r"[a-f0-9]{40}", sha) and re.fullmatch(
         r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository), "invalid_source_identity")
-    context = os.environ["JENKINS_STATUS_CONTEXT"]
-    require(context.strip(), "missing_status_context")
-    jenkins = Jenkins(os.environ["JENKINS_URL"], os.environ["JENKINS_ADMISSION_URL"],
+    mode = os.environ.get("JENKINS_USE_SITE_ADMISSION", "false") or "false"
+    require(mode in ("true", "false"), "invalid_site_admission_option")
+    site_admission = mode == "true"
+    context = os.environ.get("JENKINS_STATUS_CONTEXT", "")
+    require(not site_admission or context.strip(), "missing_status_context")
+    submission = os.environ["JENKINS_ADMISSION_URL" if site_admission else "JENKINS_JOB_URL"]
+    jenkins = Jenkins(os.environ["JENKINS_URL"], submission,
                       os.environ["JENKINS_AUTH"])
-    previous = commit_status(repository, sha, context)
+    previous = commit_status(repository, sha, context) if site_admission else None
     if previous and previous["state"] == "success":
-        jenkins.collect(previous, sha, Path("package"))
+        jenkins.collect(previous["target_url"], sha, Path("package"))
         return
     require(not previous or previous["state"] != "pending", "existing_admission_pending")
     # A submission is never retried: a lost response can still have queued work.
-    queue = jenkins.submit({"version": 1, "repository": "https://github.com/" + repository + ".git",
-                            "branch": "main", "sourceSha": sha, "lane": "check"})
+    parameters = {"SOURCE_SHA": sha}
+    if site_admission:
+        parameters = {"REQUEST": json.dumps({"version": 1,
+            "repository": "https://github.com/" + repository + ".git",
+            "branch": "main", "sourceSha": sha, "lane": "check"})}
+    queue = jenkins.submit(parameters)
     completed = False
     run = None
     try:
         deadline = time.monotonic() + 5400
         while time.monotonic() < deadline:
             if run is None:
-                run = jenkins.admission_run(queue)
+                run = jenkins.queued_run(queue)
+            if not site_admission:
+                build = jenkins.json(run + "api/json") if run else None
+                if build and not build.get("building") and build.get("result"):
+                    require(build["result"] == "SUCCESS", "jenkins_check_failed")
+                    jenkins.collect(run, sha, Path("package"))
+                    completed = True
+                    return
+                time.sleep(15)
+                continue
             status = commit_status(repository, sha, context)
             if status and (not previous or status["id"] != previous["id"]):
                 require(status["state"] not in ("failure", "error"), "jenkins_check_failed")
                 if status["state"] == "success":
-                    jenkins.collect(status, sha, Path("package"))
+                    jenkins.collect(status["target_url"], sha, Path("package"))
                     completed = True
                     return
             time.sleep(15)

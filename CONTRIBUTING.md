@@ -22,9 +22,11 @@ Never delete a machine without verified ownership.
 Run `bash ci/check.sh` through the approved Jenkins queue and workers.
 It requires Python 3.9 or newer and Java 21. It checks the package bridge, then
 runs Maven `clean verify` and produces `target/instabox.hpi`.
-The Jenkinsfile loads the administrator-selected `INSTABOX_PLUGIN_CI_LIBRARY`
-and calls its `checkJenkinsPlugin()` admission entry point. The integration owns
-source admission, resource budgets, result reporting, and cleanup.
+The Jenkinsfile uses standard Jenkins steps by default. Configure a Pipeline from
+SCM for this repository's `main` branch and add a string parameter named `SOURCE_SHA`.
+Provide a Linux worker labeled `instabox-plugin-build` with Maven and the required
+runtimes. The Pipeline checks the selected checkout against `SOURCE_SHA` before
+building, archives the HPI and test reports, and cleans its workspace.
 Keep live API checks opt-in, bounded, and limited to owned synthetic resources.
 Keep API credentials out of test fixtures, logs, and artifacts.
 
@@ -33,40 +35,54 @@ Before public release, select a license and review the complete Git history and 
 
 ## Packaged builds
 
-The GitHub package workflow supports `main` pushes and manual requests.
-Automatic submission is opt-in until the site's admission route and credentials
-are configured. A manual request fails explicitly when required bindings are missing.
-It submits the version-one request below as the `REQUEST` parameter of an existing
-Jenkins admission job. The admission service must validate the repository, branch,
-commit, and lane against trusted configuration before scheduling work.
+The GitHub package workflow supports `main` pushes and manual requests. By default,
+it calls the standard Jenkins job with `SOURCE_SHA`. Configure these bindings:
+
+| Binding | Type | Value |
+| --- | --- | --- |
+| `JENKINS_PACKAGE_ENABLED` | Variable | Set to `true` after the Jenkins job and credentials pass acceptance. |
+| `JENKINS_URL` | Variable | HTTPS Jenkins root URL. |
+| `JENKINS_JOB_URL` | Variable | Plugin build job URL ending in `/buildWithParameters`. |
+| `JENKINS_AUTH` | Secret | Scoped `username:API-token` for building, cancellation, and artifact reads. |
+
+Use a scoped service identity. Do not use controller administrator credentials.
+The workflow accepts only a successful native Jenkins run with the same `SOURCE_SHA`
+parameter and an archived `target/instabox.hpi`. Missing bindings fail explicitly
+on a manual run. Automatic submission stays off until enabled.
+
+GitHub Actions performs submission and package transfer only. It does not run Maven
+or allocate an alternative build worker. A timed-out or canceled workflow cancels
+only its own submitted job. An uncertain submission needs operator reconciliation
+before retrying. Manual package publication creates a `build-<full-SHA>` prerelease
+without changing the Maven version or publishing to the Jenkins update center.
+
+### Optional site admission
+
+The plugin and standard build need no private library or homelab service. Sites
+with an existing admission system can enable these integration points separately:
+
+| Binding | Type | Purpose |
+| --- | --- | --- |
+| `INSTABOX_PLUGIN_CI_LIBRARY` | Jenkins environment | Optional administrator-selected library implementing `checkJenkinsPlugin()`. Replaces the standard Jenkinsfile path. |
+| `JENKINS_USE_SITE_ADMISSION` | GitHub variable | Set to `true` to submit through the site service instead of `JENKINS_JOB_URL`. |
+| `JENKINS_ADMISSION_URL` | GitHub variable | Site admission job URL ending in `/buildWithParameters`. |
+| `JENKINS_STATUS_CONTEXT` | GitHub variable | Exact commit status context written by the trusted site reporter. |
+
+The optional site adapter sends this version-one JSON as the job's `REQUEST` parameter:
 
 ```json
 {"version":1,"repository":"https://github.com/OWNER/REPOSITORY.git","branch":"main","sourceSha":"<40-character commit SHA>","lane":"check"}
 ```
 
-Configure these repository variables and secrets:
+The site service validates repository, branch, commit, and lane against trusted
+configuration. It owns resource budgets and result reporting. Its status writer
+stays outside application builds and publishes success only after checks and
+owned cleanup pass. The adapter requires that exact commit status, its native
+Jenkins URL, and the same successful build/source proof used by the standard route.
+It does not fall back to a direct job if admission fails.
 
-| Binding | Type | Value |
-| --- | --- | --- |
-| `JENKINS_PACKAGE_ENABLED` | Variable | Set to `true` after the admission route and credentials pass acceptance. |
-| `JENKINS_ADMISSION_URL` | Variable | HTTPS admission job URL ending in `/buildWithParameters`. |
-| `JENKINS_URL` | Variable | HTTPS Jenkins root URL used in native build status links. |
-| `JENKINS_STATUS_CONTEXT` | Variable | Exact commit status context written by the trusted Jenkins reporter. |
-| `JENKINS_AUTH` | Secret | Dedicated `username:API-token` binding for admission, cancellation, and artifact reads. |
-| `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | Secrets | Optional pair when Jenkins is protected by Cloudflare Access service authentication. |
-
-Use a scoped service identity. Do not use controller administrator credentials.
-The status writer stays outside application builds. It must publish pending and
-terminal states on the exact tested commit, with its native Jenkins build URL.
-Publish success only after checks and owned cleanup pass. The workflow accepts
-only a matching success status and a successful native build with the same
-`SOURCE_SHA` parameter. The job must archive `target/instabox.hpi`.
-
-GitHub Actions performs submission and package transfer only. It does not run Maven
-or allocate an alternative build worker. A timed-out or canceled workflow cancels
-only its own admission request. An uncertain submission needs operator reconciliation
-before retrying. Manual package publication creates a `build-<full-SHA>` prerelease
-without changing the Maven version or publishing to the Jenkins update center.
+For controllers behind Cloudflare Access, optionally bind the paired GitHub secrets
+`CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET`. Other installations leave them unset.
 
 ## Migration and failures
 
