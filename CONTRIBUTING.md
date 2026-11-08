@@ -32,7 +32,9 @@ Before public release, select a license and review the complete Git history and 
 
 ## Packaged builds
 
-The GitHub package workflow runs on `main` pushes and manual requests.
+The GitHub package workflow supports `main` pushes and manual requests.
+Automatic submission is opt-in until the site's admission route and credentials
+are configured. A manual request fails explicitly when required bindings are missing.
 It submits the version-one request below as the `REQUEST` parameter of an existing
 Jenkins admission job. The admission service must validate the repository, branch,
 commit, and lane against trusted configuration before scheduling work.
@@ -45,10 +47,12 @@ Configure these repository variables and secrets:
 
 | Binding | Type | Value |
 | --- | --- | --- |
+| `JENKINS_PACKAGE_ENABLED` | Variable | Set to `true` after the admission route and credentials pass acceptance. |
 | `JENKINS_ADMISSION_URL` | Variable | HTTPS admission job URL ending in `/buildWithParameters`. |
 | `JENKINS_URL` | Variable | HTTPS Jenkins root URL used in native build status links. |
 | `JENKINS_STATUS_CONTEXT` | Variable | Exact commit status context written by the trusted Jenkins reporter. |
 | `JENKINS_AUTH` | Secret | Dedicated `username:API-token` binding for admission, cancellation, and artifact reads. |
+| `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | Secrets | Optional pair when Jenkins is protected by Cloudflare Access service authentication. |
 
 Use a scoped service identity. Do not use controller administrator credentials.
 The status writer stays outside application builds. It must publish pending and

@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   package:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && (vars.JENKINS_PACKAGE_ENABLED == 'true' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 100
     steps:
@@ -34,6 +34,8 @@ jobs:
           JENKINS_ADMISSION_URL: ${{ vars.JENKINS_ADMISSION_URL }}
           JENKINS_STATUS_CONTEXT: ${{ vars.JENKINS_STATUS_CONTEXT }}
           JENKINS_AUTH: ${{ secrets.JENKINS_AUTH }}
+          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
+          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
         run: python3 ci/jenkins-package.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:

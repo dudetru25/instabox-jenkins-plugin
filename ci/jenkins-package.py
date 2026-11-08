@@ -51,11 +51,15 @@ class Jenkins:
         require(self.admission.endswith("/buildWithParameters"), "invalid_admission_url")
         require(":" in auth and not any(c in auth for c in "\r\n\0"), "missing_jenkins_auth")
         self.auth = "Basic " + base64.b64encode(auth.encode()).decode()
+        client_id = os.environ.get("CF_ACCESS_CLIENT_ID", "")
+        client_secret = os.environ.get("CF_ACCESS_CLIENT_SECRET", "")
+        require(bool(client_id) == bool(client_secret), "incomplete_access_credentials")
+        self.access = {"CF-Access-Client-Id": client_id, "CF-Access-Client-Secret": client_secret} if client_id else {}
         self.opener = urllib.request.build_opener(NoRedirect())
 
     def request(self, url, data=None, limit=2 * 1024 * 1024, cancellation=False):
         child_url(self.root, url)
-        request = urllib.request.Request(url, data=data, headers={"Authorization": self.auth})
+        request = urllib.request.Request(url, data=data, headers={"Authorization": self.auth, **self.access})
         try:
             response = self.opener.open(request, timeout=30)
         except urllib.error.HTTPError as error:
