@@ -19,6 +19,7 @@ public final class InstaboxAgent extends AbstractCloudSlave {
     private final int vcpus;
     private final int memoryMiB;
     private final int diskGiB;
+    private final int resizeDiskGiB;
     private final int maxRunMinutes;
     private final long createdAt;
     private String profileName;
@@ -57,6 +58,7 @@ public final class InstaboxAgent extends AbstractCloudSlave {
         vcpus = profile.getVcpus();
         memoryMiB = profile.getMemoryMiB();
         diskGiB = 0;
+        resizeDiskGiB = profile.getResizeDiskGiB();
         maxRunMinutes = profile.getMaxRunMinutes();
         profileName = profile.getName();
         tempDirectory = profile.getTempDirectory();
@@ -99,6 +101,7 @@ public final class InstaboxAgent extends AbstractCloudSlave {
     boolean canRetryLaunch() { return !retiring && !used && System.currentTimeMillis() >= nextLaunchAt; }
     boolean runtimeExpired(long now) { return connectedAt > 0 && now - connectedAt >= maxRunMinutes * 60_000L; }
     int bootstrapTimeoutSeconds() { return bootstrapTimeoutSeconds; }
+    int getResizeDiskGiB() { return resizeDiskGiB; }
     String initializationCommand() { return initializationCommand; }
     String tempDirectory() { return tempDirectory; }
     String javaExecutable() { return javaExecutable; }
@@ -181,6 +184,7 @@ public final class InstaboxAgent extends AbstractCloudSlave {
     boolean matchesLaunchSettings(InstaboxProfile profile) {
         return profileName.equals(profile.getName()) && template.equals(profile.getTemplate())
                 && vcpus == profile.getVcpus() && memoryMiB == profile.getMemoryMiB()
+                && resizeDiskGiB == profile.getResizeDiskGiB()
                 && InstaboxValidation.legacyPath(getRemoteFS()).equals(profile.getRemoteFs())
                 && tempDirectory.equals(profile.getTempDirectory()) && javaExecutable.equals(profile.getJavaExecutable())
                 && initializationCommand.equals(profile.getInitializationCommand())

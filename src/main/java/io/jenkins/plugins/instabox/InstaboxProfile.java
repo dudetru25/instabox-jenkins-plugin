@@ -10,6 +10,7 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
 import org.kohsuke.stapler.DataBoundConstructor;
+import org.kohsuke.stapler.DataBoundSetter;
 
 /** Administrator-owned machine and launch settings. Labels describe actual worker capabilities. */
 public final class InstaboxProfile extends AbstractDescribableImpl<InstaboxProfile> {
@@ -26,6 +27,7 @@ public final class InstaboxProfile extends AbstractDescribableImpl<InstaboxProfi
     private final int maxRunMinutes;
     private final int provisioningTimeoutMinutes;
     private final int bootstrapTimeoutSeconds;
+    private int resizeDiskGiB;
 
     @DataBoundConstructor
     public InstaboxProfile(String name, String labels, String template, int vcpus, int memoryMiB,
@@ -67,14 +69,20 @@ public final class InstaboxProfile extends AbstractDescribableImpl<InstaboxProfi
     public int getMaxRunMinutes() { return maxRunMinutes; }
     public int getProvisioningTimeoutMinutes() { return provisioningTimeoutMinutes; }
     public int getBootstrapTimeoutSeconds() { return bootstrapTimeoutSeconds; }
+    public int getResizeDiskGiB() { return resizeDiskGiB; }
+    @DataBoundSetter public void setResizeDiskGiB(int value) {
+        resizeDiskGiB = value == 0 ? 0 : range(value, 21, 1024, "resized disk");
+    }
 
     Set<String> labelAtoms() { return Set.of(labels.split("\\s+")); }
     boolean matches(Label requested) { return requested != null && requested.matches(Label.parse(labels)); }
 
     private Object readResolve() {
-        return new InstaboxProfile(name, labels, template, vcpus, memoryMiB, remoteFs, tempDirectory,
+        var restored = new InstaboxProfile(name, labels, template, vcpus, memoryMiB, remoteFs, tempDirectory,
                 javaExecutable, initializationCommand, maxAgents, maxRunMinutes,
                 provisioningTimeoutMinutes, bootstrapTimeoutSeconds);
+        restored.setResizeDiskGiB(resizeDiskGiB);
+        return restored;
     }
 
     @Extension public static final class DescriptorImpl extends Descriptor<InstaboxProfile> {

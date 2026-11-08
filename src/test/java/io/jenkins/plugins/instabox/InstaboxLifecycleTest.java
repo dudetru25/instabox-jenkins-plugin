@@ -124,12 +124,15 @@ public class InstaboxLifecycleTest {
 
     @Test public void configurationRoundTripPreservesCapacityAndCredentialReference() throws Exception {
         InstaboxCloud original = cloud(2);
+        original.setResizeDiskGiB(100);
+        assertThrows(IllegalArgumentException.class, () -> original.setResizeDiskGiB(20));
         jenkins.jenkins.clouds.add(original);
         jenkins.jenkins.save();
         jenkins.jenkins.reload();
         var restored = (InstaboxCloud) jenkins.jenkins.getCloud("fixture-cloud");
         assertEquals(2, restored.provision(Label.get("fixture-linux"), 3).size());
         assertEquals("fixture-credential", restored.getCredentialsId());
+        assertEquals(100, new InstaboxAgent("instabox-fixture-resize", restored).getResizeDiskGiB());
         assertThrows(IllegalArgumentException.class, () -> new InstaboxCloud("fixture", "http://provider.invalid",
                 "fixture", "fixture", "universal", "/data/fixture", "true", 1, 2, 4096, 20, 15));
     }
@@ -163,6 +166,10 @@ public class InstaboxLifecycleTest {
     @Test public void persistedProfilesAndLaunchSettingsSurviveFormSubmission() throws Exception {
         var original = new InstaboxCloud("fixture-form", "https://provider.invalid", "fixture-credential", 2,
                 List.of(profile("build", "cloud android-build", 1), profile("device", "cloud android-device", 0)));
+        original.getProfiles().getFirst().setResizeDiskGiB(100);
+        for (int invalid : new int[] {-1, 20, 1025}) {
+            assertThrows(IllegalArgumentException.class, () -> original.getProfiles().getFirst().setResizeDiskGiB(invalid));
+        }
         jenkins.jenkins.clouds.add(original);
         var submitted = (InstaboxCloud) jenkins.configRoundtrip(original);
         jenkins.jenkins.save();
@@ -170,6 +177,9 @@ public class InstaboxLifecycleTest {
         var restored = (InstaboxCloud) jenkins.jenkins.getCloud(submitted.name);
         assertEquals(2, restored.getProfiles().size());
         var build = (InstaboxAgent) restored.provision(Label.get("cloud && android-build"), 1).iterator().next().future.get();
+        assertEquals(100, build.getResizeDiskGiB());
+        assertEquals(0, restored.getProfiles().get(1).getResizeDiskGiB());
+        assertThrows(IllegalStateException.class, restored::getResizeDiskGiB);
         assertEquals("mkdir -p '/work/fixture-agent' '/work/fixture-tmp' && chmod 700 '/work/fixture-agent' '/work/fixture-tmp'",
                 InstaboxLauncher.prepareCommand(build));
         assertEquals("cd '/work/fixture-agent' && export TMPDIR='/work/fixture-tmp' && exec '/opt/jdk/bin/java'"
@@ -263,7 +273,8 @@ public class InstaboxLifecycleTest {
                 + "<label>fixture-linux</label><template>ci</template><remoteFs>/data/fixture-agent</remoteFs>"
                 + "<initializationCommand>java -version</initializationCommand><maxAgents>2</maxAgents>"
                 + "<vcpus>2</vcpus><memoryMiB>4096</memoryMiB><diskGiB>20</diskGiB>"
-                + "<maxRunMinutes>15</maxRunMinutes></io.jenkins.plugins.instabox.InstaboxCloud>";
+                + "<maxRunMinutes>15</maxRunMinutes><resizeDiskGiB>100</resizeDiskGiB>"
+                + "</io.jenkins.plugins.instabox.InstaboxCloud>";
         var restored = (InstaboxCloud) Jenkins.XSTREAM2.fromXML(xml);
         assertEquals("fixture-linux", restored.getProfiles().getFirst().getLabels());
         assertEquals("fixture-credential", restored.getCredentialsId());
@@ -277,15 +288,18 @@ public class InstaboxLifecycleTest {
         assertEquals(4096, readback.getMemoryMiB());
         assertEquals(20, readback.getDiskGiB());
         assertEquals(15, readback.getMaxRunMinutes());
+        assertEquals(100, readback.getResizeDiskGiB());
         var replacement = new InstaboxCloud(readback.name, readback.getEndpoint(), readback.getCredentialsId(),
                 readback.getLabel(), readback.getTemplate(), readback.getRemoteFs(), readback.getInitializationCommand(),
                 readback.getMaxAgents(), readback.getVcpus(), readback.getMemoryMiB(), readback.getDiskGiB(),
                 readback.getMaxRunMinutes());
+        replacement.setResizeDiskGiB(readback.getResizeDiskGiB());
         assertEquals("fixture-linux", replacement.getProfiles().getFirst().getLabels());
         jenkins.jenkins.clouds.add(replacement);
         var submitted = jenkins.configRoundtrip(replacement);
         assertEquals(20, submitted.getDiskGiB());
         assertEquals("fixture-linux", submitted.getLabel());
+        assertEquals(100, submitted.getResizeDiskGiB());
         var canonical = (InstaboxCloud) Jenkins.XSTREAM2.fromXML(xml.replace("/data/fixture-agent", "/data//fixture-agent/"));
         assertEquals("/data/fixture-agent", canonical.getRemoteFs());
         assertEquals("/data/fixture-agent/tmp", canonical.getProfiles().getFirst().getTempDirectory());

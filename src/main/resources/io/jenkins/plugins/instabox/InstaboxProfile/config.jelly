@@ -5,6 +5,7 @@
   <f:entry title="Template" field="template"><f:textbox/></f:entry>
   <f:entry title="vCPUs (0 for provider default)" field="vcpus"><f:number min="0" max="32" default="0"/></f:entry>
   <f:entry title="Memory MiB (0 for provider default)" field="memoryMiB"><f:number min="0" max="65536" default="0"/></f:entry>
+  <f:entry title="Resized disk GiB (0 keeps included disk)" field="resizeDiskGiB"><f:number min="0" max="1024" default="0"/></f:entry>
   <f:entry title="Remote agent directory" field="remoteFs"><f:textbox/></f:entry>
   <f:entry title="Temporary directory" field="tempDirectory"><f:textbox/></f:entry>
   <f:entry title="Java executable" field="javaExecutable"><f:textbox default="java"/></f:entry>

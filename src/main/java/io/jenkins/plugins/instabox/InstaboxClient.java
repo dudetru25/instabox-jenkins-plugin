@@ -152,6 +152,24 @@ public final class InstaboxClient {
         CreationFailedException() { super("InstaBox creation operation failed"); }
     }
 
+    /** Grows /data on a running machine. Creation accepts only the template disk size. */
+    public void resizeDisk(String id, int sizeGiB) throws IOException, InterruptedException {
+        requireId(id, "m_");
+        if (sizeGiB < 1 || sizeGiB > 1024) throw new IllegalArgumentException("Invalid InstaBox disk size");
+        byte[] body = ("{\"persistentDiskGiB\":" + sizeGiB + ",\"metadata\":null}").getBytes(StandardCharsets.UTF_8);
+        call("PATCH", "/v1/machines/" + id, body, "application/json", "resize-" + id + "-" + sizeGiB,
+                null, 45, Set.of(200, 202));
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MINUTES.toNanos(5);
+        while (true) {
+            JSONObject object = json(call("GET", "/v1/machines/" + id, null, null, null, null, 45, Set.of(200)));
+            if (!id.equals(machine(object).id()) || !(object.get("storage") instanceof JSONObject storage)
+                    || !(storage.get("sizeGiB") instanceof Integer size)) throw invalid();
+            if (size == sizeGiB) return;
+            if (System.nanoTime() >= deadline) throw new IOException("InstaBox disk resize deadline expired");
+            java.util.concurrent.TimeUnit.SECONDS.sleep(2);
+        }
+    }
+
     public Optional<Machine> findByName(String name) throws IOException, InterruptedException {
         requireName(name);
         Set<String> cursors = new HashSet<>();

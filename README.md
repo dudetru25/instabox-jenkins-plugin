@@ -134,6 +134,11 @@ cleanup. Active Pipeline resumption on a used agent is outside this iteration's
 contract. Used agents stop accepting tasks after reconnect. Retried builds must
 use a fresh allocation and restore their inputs through checkout or artifacts.
 
+An optional resized disk size grows the owned machine's `/data` disk after startup,
+before initialization and agent connection. Set it to zero to retain the creation
+size. A nonzero value must exceed the creation size. Provisioning fails if the
+provider rejects the resize or does not report the requested size within five minutes.
+
 Provider credentials stay on the controller. Machines receive no personal vault or
 provider secret injection. Machine creation and API operations use bounded deadlines.
 The API must remain reachable for cleanup; provider expiry supplies a further bound.

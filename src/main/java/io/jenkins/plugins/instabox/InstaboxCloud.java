@@ -32,6 +32,7 @@ public final class InstaboxCloud extends Cloud {
     @Deprecated private int memoryMiB;
     @Deprecated private int diskGiB;
     @Deprecated private int maxRunMinutes;
+    @Deprecated private int resizeDiskGiB;
     private transient Map<String, Pending> pending;
     private transient Map<String, Failure> failures;
     private record Pending(String profile, long createdAt) {}
@@ -61,7 +62,7 @@ public final class InstaboxCloud extends Cloud {
     private static InstaboxProfile migrateLegacyProfile(String label, String template, String remoteFs,
             String initializationCommand, int vcpus, int memoryMiB, int diskGiB, int maxRunMinutes) {
         if (diskGiB != 20) {
-            throw new IllegalArgumentException("Legacy disk size must match the included 20 GiB disk; resizing is not supported");
+            throw new IllegalArgumentException("Legacy creation disk must match the included 20 GiB disk; use resizeDiskGiB for growth");
         }
         InstaboxValidation.range(vcpus, 1, 32, "legacy CPU count");
         InstaboxValidation.range(memoryMiB, 1024, 65536, "legacy memory");
@@ -74,6 +75,7 @@ public final class InstaboxCloud extends Cloud {
         if (profiles == null) {
             profiles = List.of(migrateLegacyProfile(label, template, remoteFs, initializationCommand,
                     vcpus, memoryMiB, diskGiB, maxRunMinutes));
+            profiles.getFirst().setResizeDiskGiB(resizeDiskGiB);
         }
         InstaboxValidation.validateEndpoint(endpoint);
         InstaboxValidation.required(credentialsId, "credential reference");
@@ -81,7 +83,7 @@ public final class InstaboxCloud extends Cloud {
         profiles = validateProfiles(profiles);
         if (hasLegacyProfile() && diskGiB == 0) diskGiB = 20;
         label = template = remoteFs = initializationCommand = null;
-        vcpus = memoryMiB = maxRunMinutes = 0;
+        vcpus = memoryMiB = maxRunMinutes = resizeDiskGiB = 0;
         return this;
     }
 
@@ -129,6 +131,8 @@ public final class InstaboxCloud extends Cloud {
     @Deprecated public int getVcpus() { return legacyProfile().getVcpus(); }
     @Deprecated public int getMemoryMiB() { return legacyProfile().getMemoryMiB(); }
     @Deprecated public int getDiskGiB() { legacyProfile(); return diskGiB; }
+    @Deprecated public int getResizeDiskGiB() { return legacyProfile().getResizeDiskGiB(); }
+    @Deprecated public void setResizeDiskGiB(int value) { legacyProfile().setResizeDiskGiB(value); }
     @Deprecated public int getMaxRunMinutes() { return legacyProfile().getMaxRunMinutes(); }
 
     private InstaboxProfile selectProfile(Label requested) {

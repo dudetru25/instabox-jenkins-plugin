@@ -40,6 +40,10 @@ public final class InstaboxLauncher extends ComputerLauncher {
             String directory = InstaboxValidation.legacyPath(agent.getRemoteFS());
             if (!agent.isPrepared()) {
                 listener.getLogger().println("Preparing owned InstaBox machine");
+                if (agent.getResizeDiskGiB() > 0) {
+                    stage = "disk resize";
+                    client.resizeDisk(machine.id(), agent.getResizeDiskGiB());
+                }
                 stage = "initialization command";
                 client.execute(machine.id(), agent.initializationCommand(), agent.bootstrapTimeoutSeconds());
                 stage = "agent directory";
