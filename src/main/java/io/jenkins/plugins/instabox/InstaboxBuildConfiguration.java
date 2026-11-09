@@ -55,7 +55,7 @@ public final class InstaboxBuildConfiguration extends InvisibleAction implements
     public synchronized String getExpectedNodeName() {
         return InstaboxCloud.configuredNodeName(cloudName, requestId());
     }
-    @Override public void onAttached(Run<?, ?> run) { owner = buildId.equals(run.getExternalizableId()) ? run : null; }
+    @Override public synchronized void onAttached(Run<?, ?> run) { owner = buildId.equals(run.getExternalizableId()) ? run : null; }
     @Override public void onLoad(Run<?, ?> run) { onAttached(run); }
 
     private String requestId() {
