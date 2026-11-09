@@ -162,7 +162,7 @@ public class InstaboxLifecycleTest {
         original.setResizeDiskGiB(100);
         assertThrows(IllegalArgumentException.class, () -> original.setResizeDiskGiB(20));
         jenkins.jenkins.clouds.add(original);
-        jenkins.configRoundtrip(original);
+        submitCloudForm(original);
         jenkins.jenkins.save();
         jenkins.jenkins.reload();
         var restored = (InstaboxCloud) jenkins.jenkins.getCloud("fixture-cloud");

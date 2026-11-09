@@ -40,7 +40,7 @@ public class InstaboxAllocateStepTest {
     @Test public void sandboxedAllocationRequiresTheAdministratorAttachedBuildAction() throws Exception {
         cloud();
         var job = jenkins.createProject(WorkflowJob.class, "fixture-step");
-        job.setDefinition(new CpsFlowDefinition("echo instaboxAllocate()", true));
+        job.setDefinition(new CpsFlowDefinition("instaboxAllocate()", true));
         var missing = jenkins.assertBuildStatus(Result.FAILURE, job.scheduleBuild2(0));
         jenkins.assertLogContains("single trusted InstaBox build configuration", missing);
         assertTrue(jenkins.jenkins.getNodes().isEmpty());
@@ -49,10 +49,11 @@ public class InstaboxAllocateStepTest {
         jenkins.assertLogContains("does not match the build source revision", mismatch);
         assertTrue(jenkins.jenkins.getNodes().isEmpty());
         var action = action(job);
+        job.setDefinition(new CpsFlowDefinition(
+                "assert instaboxAllocate() == '" + action.getExpectedNodeName() + "'", true));
         var run = jenkins.assertBuildStatusSuccess(job.scheduleBuild2(0, source("a".repeat(40)), action));
         assertEquals(action.getConfiguration(), run.getAction(InstaboxBuildConfiguration.class).getConfiguration());
         assertEquals(action.getExpectedNodeName(), action.getNodeName());
-        jenkins.assertLogContains(action.getNodeName(), run);
         // Completion requests cleanup even when this Pipeline never enters its allocated node.
         var node = (InstaboxAgent) jenkins.jenkins.getNode(action.getNodeName());
         assertTrue(node == null || node.isRetiring());
@@ -68,7 +69,7 @@ public class InstaboxAllocateStepTest {
         holder.setRetentionStrategy(RetentionStrategy.NOOP);
         holder.setLauncher(new hudson.slaves.JNLPLauncher());
         var job = jenkins.createProject(WorkflowJob.class, "fixture-cancel");
-        job.setDefinition(new CpsFlowDefinition("echo 'allocating'; echo instaboxAllocate()", true));
+        job.setDefinition(new CpsFlowDefinition("instaboxAllocate()", true));
         var action = action(job);
         var future = job.scheduleBuild2(0, source("a".repeat(40)), action);
         var run = future.getStartCondition().get(30, java.util.concurrent.TimeUnit.SECONDS);
