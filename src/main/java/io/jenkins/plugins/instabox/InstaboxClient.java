@@ -173,18 +173,25 @@ public final class InstaboxClient {
     public void resizeDisk(String id, int sizeGiB) throws IOException, InterruptedException {
         requireId(id, "m_");
         if (sizeGiB < 1 || sizeGiB > 1024) throw new IllegalArgumentException("Invalid InstaBox disk size");
+        int current = diskSize(id);
+        if (current == sizeGiB) return;
+        if (current > sizeGiB) throw new IOException("Requested disk size would shrink the owned machine");
         byte[] body = ("{\"persistentDiskGiB\":" + sizeGiB + ",\"metadata\":null}").getBytes(StandardCharsets.UTF_8);
         call("PATCH", "/v1/machines/" + id, body, "application/json", "resize-" + id + "-" + sizeGiB,
                 null, 45, Set.of(200, 202));
         long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MINUTES.toNanos(5);
         while (true) {
-            JSONObject object = json(call("GET", "/v1/machines/" + id, null, null, null, null, 45, Set.of(200)));
-            if (!id.equals(machine(object).id()) || !(object.get("storage") instanceof JSONObject storage)
-                    || !(storage.get("sizeGiB") instanceof Integer size)) throw invalid();
-            if (size == sizeGiB) return;
+            if (diskSize(id) == sizeGiB) return;
             if (System.nanoTime() >= deadline) throw new IOException("InstaBox disk resize deadline expired");
             java.util.concurrent.TimeUnit.SECONDS.sleep(2);
         }
+    }
+
+    private int diskSize(String id) throws IOException, InterruptedException {
+        JSONObject object = json(call("GET", "/v1/machines/" + id, null, null, null, null, 45, Set.of(200)));
+        if (!id.equals(machine(object).id()) || !(object.get("storage") instanceof JSONObject storage)
+                || !(storage.get("sizeGiB") instanceof Integer size) || size < 1) throw invalid();
+        return size;
     }
 
     public Optional<Machine> findByName(String name) throws IOException, InterruptedException {
