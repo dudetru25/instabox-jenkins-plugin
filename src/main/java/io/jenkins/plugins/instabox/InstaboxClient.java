@@ -72,8 +72,6 @@ public final class InstaboxClient {
         requireName(name);
         InstaboxValidation.validateTemplate(template);
         InstaboxValidation.validateSize(vcpus, memoryMiB);
-        InstaboxValidation.range(maxRunMinutes, 5, 120, "runtime limit");
-        InstaboxValidation.range(provisioningSeconds, 1, 3600, "provisioning timeout");
         JSONObject body = new JSONObject();
         body.put("name", name);
         body.put("templateId", template);
@@ -81,24 +79,25 @@ public final class InstaboxClient {
             body.put("vcpus", vcpus);
             body.put("memMiB", memoryMiB);
         }
-        // Jenkins bounds execution; expiry also covers controller loss. Provider pause settings remain plan defaults.
-        body.put("deleteAfterSeconds", maxRunMinutes * 60 + provisioningSeconds + 900);
-        body.put("vault", false);
-        body.put("secrets", new JSONArray());
-        body.put("envSecrets", new JSONArray());
-        return body.toString();
+        return finishCreateRequest(body, maxRunMinutes, provisioningSeconds);
     }
 
     static String snapshotCreateRequest(String name, InstaboxMachineConfiguration configuration,
             int maxRunMinutes, int provisioningSeconds) {
         requireName(name);
-        InstaboxValidation.range(maxRunMinutes, 5, 120, "runtime limit");
-        InstaboxValidation.range(provisioningSeconds, 1, 3600, "provisioning timeout");
         JSONObject body = new JSONObject();
         body.put("name", name);
         body.put("snapshotId", configuration.getSnapshotId());
         body.put("vcpus", configuration.getVcpus());
         body.put("memMiB", configuration.getMemoryMiB());
+        return finishCreateRequest(body, maxRunMinutes, provisioningSeconds);
+    }
+
+    /** Applies the shared lifetime and secret-isolation policy to new creation requests. */
+    private static String finishCreateRequest(JSONObject body, int maxRunMinutes, int provisioningSeconds) {
+        InstaboxValidation.range(maxRunMinutes, 5, 120, "runtime limit");
+        InstaboxValidation.range(provisioningSeconds, 1, 3600, "provisioning timeout");
+        // Jenkins bounds execution; expiry also covers controller loss. Provider pause settings remain plan defaults.
         body.put("deleteAfterSeconds", maxRunMinutes * 60 + provisioningSeconds + 900);
         body.put("vault", false);
         body.put("secrets", new JSONArray());
