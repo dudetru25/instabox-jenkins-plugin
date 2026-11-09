@@ -1,10 +1,12 @@
 package io.jenkins.plugins.instabox;
 
+import java.io.Serializable;
 import java.util.Map;
 import java.util.Set;
 
 /** Nonsecret per-request machine settings, supplied by trusted Jenkins admission. */
-public final class InstaboxMachineConfiguration {
+public final class InstaboxMachineConfiguration implements Serializable {
+    private static final long serialVersionUID = 1L;
     private final int schemaVersion;
     private final String snapshotId;
     private final int vcpus;
