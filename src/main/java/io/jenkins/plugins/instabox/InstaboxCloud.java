@@ -144,24 +144,9 @@ public final class InstaboxCloud extends Cloud {
     @Override public synchronized Collection<NodeProvisioner.PlannedNode> provision(Label requested, int excessWorkload) {
         InstaboxProfile profile = selectProfile(requested);
         if (profile == null || excessWorkload <= 0) return List.of();
-        if (pending == null) pending = new HashMap<>();
-        if (failures == null) failures = new HashMap<>();
+        if (profileUnavailable(profile)) return List.of();
         long now = System.currentTimeMillis();
-        Failure failure = failures.get(profile.getName());
-        // Never spill to another matching profile when the selected one is unavailable.
-        if (failure != null && (failure.requiresReconfiguration() || now < failure.retryAt())) return List.of();
-        Jenkins jenkins = Jenkins.get();
-        pending.entrySet().removeIf(entry -> jenkins.getNode(entry.getKey()) != null
-                || now - entry.getValue().createdAt() > 300_000);
-        List<InstaboxAgent> active = jenkins.getNodes().stream()
-                .filter(node -> node instanceof InstaboxAgent agent && name.equals(agent.getCloudName()))
-                .map(node -> (InstaboxAgent) node).toList();
-        int slots = maxAgents - active.size() - pending.size();
-        if (profile.getMaxAgents() > 0) {
-            long used = active.stream().filter(agent -> profile.getName().equals(agent.getProfileName())).count()
-                    + pending.values().stream().filter(value -> profile.getName().equals(value.profile())).count();
-            slots = Math.min(slots, profile.getMaxAgents() - (int) used);
-        }
+        int slots = availableCapacity(Jenkins.get(), profile);
         int count = Math.min(excessWorkload, Math.max(0, slots));
         List<NodeProvisioner.PlannedNode> result = new ArrayList<>();
         for (int index = 0; index < count; index++) {
@@ -175,6 +160,79 @@ public final class InstaboxCloud extends Cloud {
             }
         }
         return result;
+    }
+
+    /** Trusted admission calls this once per durable attempt, then allocates node(returnedName). */
+    public synchronized String provisionConfiguredAgent(String requestId, Map<String, ?> configuration)
+            throws IOException, Descriptor.FormException {
+        Jenkins jenkins = Jenkins.get();
+        jenkins.checkPermission(Jenkins.ADMINISTER);
+        if (requestId == null || !requestId.matches("[A-Za-z0-9][A-Za-z0-9_-]{0,127}")) {
+            throw new IllegalArgumentException("A durable admission request ID is required");
+        }
+        InstaboxMachineConfiguration machine = InstaboxMachineConfiguration.fromMap(configuration);
+        String nodeName = configuredNodeName(name, requestId);
+        var existing = jenkins.getNode(nodeName);
+        if (existing != null) {
+            if (!(existing instanceof InstaboxAgent agent) || !name.equals(agent.getCloudName())
+                    || !agent.matchesRequest(requestId, machine)) {
+                throw new IllegalArgumentException("Admission request conflicts with its persisted machine configuration");
+            }
+            if (agent.isRetiring() || agent.isUsed()) throw new IOException("Admission request agent is already used or retiring");
+            return nodeName;
+        }
+        validateConfiguration(machine);
+        InstaboxProfile profile = configuredProfile();
+        if (profileUnavailable(profile)) throw new IOException("Configured profile is blocked; check cloud diagnostics");
+        if (availableCapacity(jenkins, profile) == 0) throw new CapacityUnavailableException();
+        jenkins.addNode(new InstaboxAgent(nodeName, this, profile, requestId, machine));
+        return nodeName;
+    }
+
+    static String configuredNodeName(String cloudName, String requestId) {
+        return "instabox-" + UUID.nameUUIDFromBytes((cloudName + ":" + requestId)
+                .getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    private InstaboxProfile configuredProfile() {
+        if (profiles.size() != 1 || profiles.getFirst().getVcpus() == 0) {
+            throw new IllegalArgumentException("Per-request configuration requires one profile with explicit CPU and memory ceilings");
+        }
+        return profiles.getFirst();
+    }
+
+    void validateConfiguration(InstaboxMachineConfiguration machine) {
+        InstaboxProfile profile = configuredProfile();
+        if (machine.getVcpus() > profile.getVcpus() || machine.getMemoryMiB() > profile.getMemoryMiB()
+                || machine.getDiskGiB() > Math.max(20, profile.getResizeDiskGiB())) {
+            throw new IllegalArgumentException("Machine configuration exceeds the profile CPU, memory or storage ceiling");
+        }
+    }
+
+    public static final class CapacityUnavailableException extends IOException {
+        CapacityUnavailableException() { super("Cloud agent limit reached; defer the unallocated request"); }
+    }
+
+    private boolean profileUnavailable(InstaboxProfile profile) {
+        Failure failure = failures == null ? null : failures.get(profile.getName());
+        return failure != null && (failure.requiresReconfiguration() || System.currentTimeMillis() < failure.retryAt());
+    }
+
+    private int availableCapacity(Jenkins jenkins, InstaboxProfile profile) {
+        if (pending == null) pending = new HashMap<>();
+        long now = System.currentTimeMillis();
+        pending.entrySet().removeIf(entry -> jenkins.getNode(entry.getKey()) != null
+                || now - entry.getValue().createdAt() > 300_000);
+        List<InstaboxAgent> active = jenkins.getNodes().stream()
+                .filter(node -> node instanceof InstaboxAgent agent && name.equals(agent.getCloudName()))
+                .map(node -> (InstaboxAgent) node).toList();
+        int slots = maxAgents - active.size() - pending.size();
+        if (profile.getMaxAgents() > 0) {
+            long used = active.stream().filter(agent -> profile.getName().equals(agent.getProfileName())).count()
+                    + pending.values().stream().filter(value -> profile.getName().equals(value.profile())).count();
+            slots = Math.min(slots, profile.getMaxAgents() - (int) used);
+        }
+        return Math.max(0, slots);
     }
 
     synchronized void recordFailure(String profile, InstaboxClient.ApiException error) {

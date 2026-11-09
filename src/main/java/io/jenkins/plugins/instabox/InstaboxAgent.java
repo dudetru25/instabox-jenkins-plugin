@@ -29,6 +29,8 @@ public final class InstaboxAgent extends AbstractCloudSlave {
     private int provisioningTimeoutMinutes;
     private int bootstrapTimeoutSeconds;
     private String createRequest;
+    private final String requestId;
+    private final InstaboxMachineConfiguration machineConfiguration;
     private volatile String machineId;
     private volatile String creationOperationId;
     private volatile boolean creationRequested;
@@ -45,29 +47,38 @@ public final class InstaboxAgent extends AbstractCloudSlave {
 
     InstaboxAgent(String name, InstaboxCloud cloud, InstaboxProfile profile)
             throws IOException, hudson.model.Descriptor.FormException {
+        this(name, cloud, profile, null, null);
+    }
+
+    InstaboxAgent(String name, InstaboxCloud cloud, InstaboxProfile profile,
+            String requestId, InstaboxMachineConfiguration configuration)
+            throws IOException, hudson.model.Descriptor.FormException {
         super(name, profile.getRemoteFs(), new InstaboxLauncher());
+        this.requestId = requestId;
+        machineConfiguration = configuration;
         setNodeDescription("Disposable InstaBox agent: " + profile.getName());
         setNumExecutors(1);
         setMode(Mode.EXCLUSIVE);
-        setLabelString(profile.getLabels());
+        setLabelString(configuration == null ? profile.getLabels() : "");
         setRetentionStrategy(new InstaboxRetention());
         cloudName = cloud.name;
         endpoint = cloud.getEndpoint();
         credentialsId = cloud.getCredentialsId();
         template = profile.getTemplate();
         initializationCommand = profile.getInitializationCommand();
-        vcpus = profile.getVcpus();
-        memoryMiB = profile.getMemoryMiB();
+        vcpus = configuration == null ? profile.getVcpus() : configuration.getVcpus();
+        memoryMiB = configuration == null ? profile.getMemoryMiB() : configuration.getMemoryMiB();
         diskGiB = 0;
-        resizeDiskGiB = profile.getResizeDiskGiB();
+        resizeDiskGiB = configuration == null ? profile.getResizeDiskGiB() : configuration.getDiskGiB();
         maxRunMinutes = profile.getMaxRunMinutes();
         profileName = profile.getName();
         tempDirectory = profile.getTempDirectory();
         javaExecutable = profile.getJavaExecutable();
         provisioningTimeoutMinutes = profile.getProvisioningTimeoutMinutes();
         bootstrapTimeoutSeconds = profile.getBootstrapTimeoutSeconds();
-        createRequest = InstaboxClient.createRequest(name, template, vcpus, memoryMiB,
-                maxRunMinutes, provisioningTimeoutMinutes * 60);
+        createRequest = configuration == null
+                ? InstaboxClient.createRequest(name, template, vcpus, memoryMiB, maxRunMinutes, provisioningTimeoutMinutes * 60)
+                : InstaboxClient.snapshotCreateRequest(name, configuration, maxRunMinutes, provisioningTimeoutMinutes * 60);
         createdAt = System.currentTimeMillis();
     }
 
@@ -132,6 +143,7 @@ public final class InstaboxAgent extends AbstractCloudSlave {
                 finishCreation(client);
                 var machine = client.get(machineId).orElseThrow(() -> new IOException("Owned machine is absent"));
                 if (!getNodeName().equals(machine.name())) throw new IOException("Machine ownership mismatch");
+                if (retiring) throw new IOException("Agent is retiring");
                 return machine;
             }
             if (used) throw new IOException("Used agent has no owned machine");
@@ -152,6 +164,7 @@ public final class InstaboxAgent extends AbstractCloudSlave {
                 throw error;
             }
             finishCreation(client);
+            if (retiring) throw new IOException("Agent is retiring");
             return machine;
         } finally {
             lock.unlock();
@@ -184,8 +197,8 @@ public final class InstaboxAgent extends AbstractCloudSlave {
     boolean isPrepared() { return prepared; }
     boolean matchesLaunchSettings(InstaboxProfile profile) {
         return profileName.equals(profile.getName()) && template.equals(profile.getTemplate())
-                && vcpus == profile.getVcpus() && memoryMiB == profile.getMemoryMiB()
-                && resizeDiskGiB == profile.getResizeDiskGiB()
+                && (machineConfiguration != null || (vcpus == profile.getVcpus()
+                    && memoryMiB == profile.getMemoryMiB() && resizeDiskGiB == profile.getResizeDiskGiB()))
                 && InstaboxValidation.legacyPath(getRemoteFS()).equals(profile.getRemoteFs())
                 && tempDirectory.equals(profile.getTempDirectory()) && javaExecutable.equals(profile.getJavaExecutable())
                 && initializationCommand.equals(profile.getInitializationCommand())
@@ -198,10 +211,19 @@ public final class InstaboxAgent extends AbstractCloudSlave {
     }
     synchronized void markUsed() throws IOException { used = true; save(); }
 
-    @Override public void terminate() throws IOException, InterruptedException {
+    boolean matchesRequest(String id, InstaboxMachineConfiguration configuration) {
+        return requestId != null && requestId.equals(id) && machineConfiguration.matches(configuration);
+    }
+
+    synchronized void requestRetirement() throws IOException {
         retiring = true;
         var computer = toComputer();
         if (computer instanceof hudson.slaves.SlaveComputer slave) slave.setAcceptingTasks(false);
+        save();
+    }
+
+    @Override public void terminate() throws IOException, InterruptedException {
+        requestRetirement();
         ReentrantLock lock = providerLock();
         lock.lockInterruptibly();
         try {

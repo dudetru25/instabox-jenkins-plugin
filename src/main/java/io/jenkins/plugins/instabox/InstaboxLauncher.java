@@ -92,7 +92,7 @@ public final class InstaboxLauncher extends ComputerLauncher {
             agent.terminate();
             throw new IOException("InstaBox agent launch failed");
         } catch (InterruptedException interrupted) {
-            agent.terminate();
+            agent.requestRetirement();
             throw interrupted;
         } finally {
             if (!connected && connection != null) { connection.close(); connection = null; }
