@@ -50,8 +50,12 @@ public final class InstaboxAgent extends AbstractCloudSlave {
         this(name, cloud, profile, null, null);
     }
 
-    InstaboxAgent(String name, InstaboxCloud cloud, InstaboxProfile profile,
-            String requestId, InstaboxMachineConfiguration configuration)
+    InstaboxAgent(
+            String name,
+            InstaboxCloud cloud,
+            InstaboxProfile profile,
+            String requestId,
+            InstaboxMachineConfiguration configuration)
             throws IOException, hudson.model.Descriptor.FormException {
         super(name, profile.getRemoteFs(), new InstaboxLauncher());
         this.requestId = requestId;
@@ -77,12 +81,15 @@ public final class InstaboxAgent extends AbstractCloudSlave {
         provisioningTimeoutMinutes = profile.getProvisioningTimeoutMinutes();
         bootstrapTimeoutSeconds = profile.getBootstrapTimeoutSeconds();
         createRequest = configuration == null
-                ? InstaboxClient.createRequest(name, template, vcpus, memoryMiB, maxRunMinutes, provisioningTimeoutMinutes * 60)
-                : InstaboxClient.snapshotCreateRequest(name, configuration, maxRunMinutes, provisioningTimeoutMinutes * 60);
+                ? InstaboxClient.createRequest(
+                        name, template, vcpus, memoryMiB, maxRunMinutes, provisioningTimeoutMinutes * 60)
+                : InstaboxClient.snapshotCreateRequest(
+                        name, configuration, maxRunMinutes, provisioningTimeoutMinutes * 60);
         createdAt = System.currentTimeMillis();
     }
 
-    @Override protected Object readResolve() {
+    @Override
+    protected Object readResolve() {
         super.readResolve();
         if (profileName == null) {
             profileName = "legacy";
@@ -93,30 +100,77 @@ public final class InstaboxAgent extends AbstractCloudSlave {
             connectedAt = used ? createdAt : 0;
             // The old client body must survive upgrades for requests whose outcome is uncertain.
             createRequest = creationRequested
-                    ? InstaboxClient.legacyCreateRequest(getNodeName(), template, vcpus, memoryMiB, diskGiB, maxRunMinutes)
+                    ? InstaboxClient.legacyCreateRequest(
+                            getNodeName(), template, vcpus, memoryMiB, diskGiB, maxRunMinutes)
                     : InstaboxClient.createRequest(getNodeName(), template, vcpus, memoryMiB, maxRunMinutes, 600);
         }
         return this;
     }
 
-    @Override public hudson.slaves.AbstractCloudComputer<InstaboxAgent> createComputer() {
+    @Override
+    public hudson.slaves.AbstractCloudComputer<InstaboxAgent> createComputer() {
         return new hudson.slaves.AbstractCloudComputer<>(this);
     }
-    public String getCloudName() { return cloudName; }
-    public String getProfileName() { return profileName; }
-    public String getMachineId() { return machineId; }
-    public boolean isRetiring() { return retiring; }
-    public boolean isUsed() { return used; }
-    public long getCreatedAt() { return createdAt; }
-    public int getMaxRunMinutes() { return maxRunMinutes; }
-    long provisioningDeadline() { return createdAt + provisioningTimeoutMinutes * 60_000L; }
-    boolean canRetryLaunch() { return !retiring && !used && System.currentTimeMillis() >= nextLaunchAt; }
-    boolean runtimeExpired(long now) { return connectedAt > 0 && now - connectedAt >= maxRunMinutes * 60_000L; }
-    int bootstrapTimeoutSeconds() { return bootstrapTimeoutSeconds; }
-    int getResizeDiskGiB() { return resizeDiskGiB; }
-    String initializationCommand() { return initializationCommand; }
-    String tempDirectory() { return tempDirectory; }
-    String javaExecutable() { return javaExecutable; }
+
+    public String getCloudName() {
+        return cloudName;
+    }
+
+    public String getProfileName() {
+        return profileName;
+    }
+
+    public String getMachineId() {
+        return machineId;
+    }
+
+    public boolean isRetiring() {
+        return retiring;
+    }
+
+    public boolean isUsed() {
+        return used;
+    }
+
+    public long getCreatedAt() {
+        return createdAt;
+    }
+
+    public int getMaxRunMinutes() {
+        return maxRunMinutes;
+    }
+
+    long provisioningDeadline() {
+        return createdAt + provisioningTimeoutMinutes * 60_000L;
+    }
+
+    boolean canRetryLaunch() {
+        return !retiring && !used && System.currentTimeMillis() >= nextLaunchAt;
+    }
+
+    boolean runtimeExpired(long now) {
+        return connectedAt > 0 && now - connectedAt >= maxRunMinutes * 60_000L;
+    }
+
+    int bootstrapTimeoutSeconds() {
+        return bootstrapTimeoutSeconds;
+    }
+
+    int getResizeDiskGiB() {
+        return resizeDiskGiB;
+    }
+
+    String initializationCommand() {
+        return initializationCommand;
+    }
+
+    String tempDirectory() {
+        return tempDirectory;
+    }
+
+    String javaExecutable() {
+        return javaExecutable;
+    }
 
     private synchronized ReentrantLock providerLock() {
         if (providerLock == null) providerLock = new ReentrantLock();
@@ -124,10 +178,13 @@ public final class InstaboxAgent extends AbstractCloudSlave {
     }
 
     InstaboxClient client() throws IOException {
-        StringCredentials credential = CredentialsProvider.lookupCredentialsInItemGroup(
-                StringCredentials.class, Jenkins.get(), ACL.SYSTEM2, List.of()).stream()
-                .filter(value -> credentialsId.equals(value.getId())).findFirst()
-                .orElseThrow(() -> new IOException("InstaBox credential reference unavailable"));
+        StringCredentials credential =
+                CredentialsProvider.lookupCredentialsInItemGroup(
+                                StringCredentials.class, Jenkins.get(), ACL.SYSTEM2, List.of())
+                        .stream()
+                        .filter(value -> credentialsId.equals(value.getId()))
+                        .findFirst()
+                        .orElseThrow(() -> new IOException("InstaBox credential reference unavailable"));
         return new InstaboxClient(endpoint, credential.getSecret().getPlainText());
     }
 
@@ -157,7 +214,10 @@ public final class InstaboxAgent extends AbstractCloudSlave {
             } catch (InstaboxClient.ApiException error) {
                 if (List.of(400, 401, 403, 422).contains(error.statusCode())) {
                     // A rejection cannot resolve a previous ambiguous attempt (for example, a revoked key).
-                    if (!replay) { creationRequested = false; save(); }
+                    if (!replay) {
+                        creationRequested = false;
+                        save();
+                    }
                     var cloud = Jenkins.get().getCloud(cloudName);
                     if (cloud instanceof InstaboxCloud instabox) instabox.recordFailure(profileName, error);
                 }
@@ -185,7 +245,10 @@ public final class InstaboxAgent extends AbstractCloudSlave {
     }
 
     boolean deferLaunchFailure(IOException error) throws IOException {
-        if (!retiring && !used && creationRequested && !(error instanceof InstaboxClient.CreationFailedException)
+        if (!retiring
+                && !used
+                && creationRequested
+                && !(error instanceof InstaboxClient.CreationFailedException)
                 && System.currentTimeMillis() < provisioningDeadline()) {
             nextLaunchAt = System.currentTimeMillis() + 60_000;
             save();
@@ -194,22 +257,41 @@ public final class InstaboxAgent extends AbstractCloudSlave {
         return false;
     }
 
-    boolean isPrepared() { return prepared; }
+    boolean isPrepared() {
+        return prepared;
+    }
+
     boolean matchesLaunchSettings(InstaboxProfile profile) {
-        return profileName.equals(profile.getName()) && template.equals(profile.getTemplate())
-                && (machineConfiguration != null || (vcpus == profile.getVcpus()
-                    && memoryMiB == profile.getMemoryMiB() && resizeDiskGiB == profile.getResizeDiskGiB()))
+        return profileName.equals(profile.getName())
+                && template.equals(profile.getTemplate())
+                && (machineConfiguration != null
+                        || (vcpus == profile.getVcpus()
+                                && memoryMiB == profile.getMemoryMiB()
+                                && resizeDiskGiB == profile.getResizeDiskGiB()))
                 && InstaboxValidation.legacyPath(getRemoteFS()).equals(profile.getRemoteFs())
-                && tempDirectory.equals(profile.getTempDirectory()) && javaExecutable.equals(profile.getJavaExecutable())
+                && tempDirectory.equals(profile.getTempDirectory())
+                && javaExecutable.equals(profile.getJavaExecutable())
                 && initializationCommand.equals(profile.getInitializationCommand())
                 && provisioningTimeoutMinutes == profile.getProvisioningTimeoutMinutes()
                 && bootstrapTimeoutSeconds == profile.getBootstrapTimeoutSeconds();
     }
-    synchronized void markPrepared() throws IOException { prepared = true; save(); }
-    synchronized void markConnected() throws IOException {
-        if (connectedAt == 0) { connectedAt = System.currentTimeMillis(); save(); }
+
+    synchronized void markPrepared() throws IOException {
+        prepared = true;
+        save();
     }
-    synchronized void markUsed() throws IOException { used = true; save(); }
+
+    synchronized void markConnected() throws IOException {
+        if (connectedAt == 0) {
+            connectedAt = System.currentTimeMillis();
+            save();
+        }
+    }
+
+    synchronized void markUsed() throws IOException {
+        used = true;
+        save();
+    }
 
     boolean matchesRequest(String id, InstaboxMachineConfiguration configuration) {
         return requestId != null && requestId.equals(id) && machineConfiguration.matches(configuration);
@@ -222,7 +304,8 @@ public final class InstaboxAgent extends AbstractCloudSlave {
         save();
     }
 
-    @Override public void terminate() throws IOException, InterruptedException {
+    @Override
+    public void terminate() throws IOException, InterruptedException {
         requestRetirement();
         ReentrantLock lock = providerLock();
         lock.lockInterruptibly();
@@ -236,7 +319,8 @@ public final class InstaboxAgent extends AbstractCloudSlave {
         }
     }
 
-    @Override protected void _terminate(TaskListener listener) throws IOException, InterruptedException {
+    @Override
+    protected void _terminate(TaskListener listener) throws IOException, InterruptedException {
         if (!creationRequested) return;
         InstaboxClient client = client();
         if (machineId == null) {
@@ -255,7 +339,9 @@ public final class InstaboxAgent extends AbstractCloudSlave {
         if (creationOperationId != null) {
             // An early 404 cannot prove absence while the provider can still create the machine.
             try {
-                client.awaitCreation(creationOperationId, machineId,
+                client.awaitCreation(
+                        creationOperationId,
+                        machineId,
                         System.currentTimeMillis() + provisioningTimeoutMinutes * 60_000L);
             } catch (InstaboxClient.CreationFailedException failed) {
                 // A terminal failed operation cannot create a later machine. Delete any remaining owned record.
@@ -264,11 +350,20 @@ public final class InstaboxAgent extends AbstractCloudSlave {
             save();
         }
         client.deleteOwned(machineId, getNodeName());
-        if (client.get(machineId).isPresent()) throw new IOException("Machine deletion pending; ownership record retained");
+        if (client.get(machineId).isPresent())
+            throw new IOException("Machine deletion pending; ownership record retained");
     }
 
-    @hudson.Extension public static final class DescriptorImpl extends hudson.model.Slave.SlaveDescriptor {
-        @Override public String getDisplayName() { return "InstaBox agent"; }
-        @Override public boolean isInstantiable() { return false; }
+    @hudson.Extension
+    public static final class DescriptorImpl extends hudson.model.Slave.SlaveDescriptor {
+        @Override
+        public String getDisplayName() {
+            return "InstaBox agent";
+        }
+
+        @Override
+        public boolean isInstantiable() {
+            return false;
+        }
     }
 }

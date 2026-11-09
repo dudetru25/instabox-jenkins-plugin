@@ -30,9 +30,20 @@ public final class InstaboxProfile extends AbstractDescribableImpl<InstaboxProfi
     private int resizeDiskGiB;
 
     @DataBoundConstructor
-    public InstaboxProfile(String name, String labels, String template, int vcpus, int memoryMiB,
-            String remoteFs, String tempDirectory, String javaExecutable, String initializationCommand,
-            int maxAgents, int maxRunMinutes, int provisioningTimeoutMinutes, int bootstrapTimeoutSeconds) {
+    public InstaboxProfile(
+            String name,
+            String labels,
+            String template,
+            int vcpus,
+            int memoryMiB,
+            String remoteFs,
+            String tempDirectory,
+            String javaExecutable,
+            String initializationCommand,
+            int maxAgents,
+            int maxRunMinutes,
+            int provisioningTimeoutMinutes,
+            int bootstrapTimeoutSeconds) {
         this.name = required(name, "profile name");
         if (!this.name.matches("[A-Za-z0-9_.-]{1,64}")) throw new IllegalArgumentException("Invalid profile name");
         this.labels = required(labels, "profile labels");
@@ -56,36 +67,99 @@ public final class InstaboxProfile extends AbstractDescribableImpl<InstaboxProfi
         this.bootstrapTimeoutSeconds = range(bootstrapTimeoutSeconds, 1, 600, "bootstrap timeout");
     }
 
-    public String getName() { return name; }
-    public String getLabels() { return labels; }
-    public String getTemplate() { return template; }
-    public int getVcpus() { return vcpus; }
-    public int getMemoryMiB() { return memoryMiB; }
-    public String getRemoteFs() { return remoteFs; }
-    public String getTempDirectory() { return tempDirectory; }
-    public String getJavaExecutable() { return javaExecutable; }
-    public String getInitializationCommand() { return initializationCommand; }
-    public int getMaxAgents() { return maxAgents; }
-    public int getMaxRunMinutes() { return maxRunMinutes; }
-    public int getProvisioningTimeoutMinutes() { return provisioningTimeoutMinutes; }
-    public int getBootstrapTimeoutSeconds() { return bootstrapTimeoutSeconds; }
-    public int getResizeDiskGiB() { return resizeDiskGiB; }
-    @DataBoundSetter public void setResizeDiskGiB(int value) {
+    public String getName() {
+        return name;
+    }
+
+    public String getLabels() {
+        return labels;
+    }
+
+    public String getTemplate() {
+        return template;
+    }
+
+    public int getVcpus() {
+        return vcpus;
+    }
+
+    public int getMemoryMiB() {
+        return memoryMiB;
+    }
+
+    public String getRemoteFs() {
+        return remoteFs;
+    }
+
+    public String getTempDirectory() {
+        return tempDirectory;
+    }
+
+    public String getJavaExecutable() {
+        return javaExecutable;
+    }
+
+    public String getInitializationCommand() {
+        return initializationCommand;
+    }
+
+    public int getMaxAgents() {
+        return maxAgents;
+    }
+
+    public int getMaxRunMinutes() {
+        return maxRunMinutes;
+    }
+
+    public int getProvisioningTimeoutMinutes() {
+        return provisioningTimeoutMinutes;
+    }
+
+    public int getBootstrapTimeoutSeconds() {
+        return bootstrapTimeoutSeconds;
+    }
+
+    public int getResizeDiskGiB() {
+        return resizeDiskGiB;
+    }
+
+    @DataBoundSetter
+    public void setResizeDiskGiB(int value) {
         resizeDiskGiB = value == 0 ? 0 : range(value, 21, 1024, "resized disk");
     }
 
-    Set<String> labelAtoms() { return Set.of(labels.split("\\s+")); }
-    boolean matches(Label requested) { return requested != null && requested.matches(Label.parse(labels)); }
+    Set<String> labelAtoms() {
+        return Set.of(labels.split("\\s+"));
+    }
+
+    boolean matches(Label requested) {
+        return requested != null && requested.matches(Label.parse(labels));
+    }
 
     private Object readResolve() {
-        var restored = new InstaboxProfile(name, labels, template, vcpus, memoryMiB, remoteFs, tempDirectory,
-                javaExecutable, initializationCommand, maxAgents, maxRunMinutes,
-                provisioningTimeoutMinutes, bootstrapTimeoutSeconds);
+        var restored = new InstaboxProfile(
+                name,
+                labels,
+                template,
+                vcpus,
+                memoryMiB,
+                remoteFs,
+                tempDirectory,
+                javaExecutable,
+                initializationCommand,
+                maxAgents,
+                maxRunMinutes,
+                provisioningTimeoutMinutes,
+                bootstrapTimeoutSeconds);
         restored.setResizeDiskGiB(resizeDiskGiB);
         return restored;
     }
 
-    @Extension public static final class DescriptorImpl extends Descriptor<InstaboxProfile> {
-        @Override public String getDisplayName() { return "Machine profile"; }
+    @Extension
+    public static final class DescriptorImpl extends Descriptor<InstaboxProfile> {
+        @Override
+        public String getDisplayName() {
+            return "Machine profile";
+        }
     }
 }

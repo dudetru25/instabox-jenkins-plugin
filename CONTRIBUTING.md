@@ -22,6 +22,10 @@ Never delete a machine without verified ownership.
 Run `bash ci/check.sh` through the approved Jenkins queue and workers.
 It requires Python 3.9 or newer and Java 21. It checks the package bridge, then
 runs Maven `clean verify` and produces `target/instabox.hpi`.
+
+The existing Jenkins parent supplies Spotless for Java and XML. Run
+`mvn spotless:apply` with Java 21 to format edits. Normal verification checks formatting.
+
 The Jenkinsfile uses standard Jenkins steps by default. Configure a Pipeline from
 SCM for this repository's `main` branch and add a string parameter named `SOURCE_SHA`.
 Provide a Linux worker labeled `instabox-plugin-build` with Maven and the required

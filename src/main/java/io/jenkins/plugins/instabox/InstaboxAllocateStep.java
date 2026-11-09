@@ -16,17 +16,34 @@ import org.kohsuke.stapler.DataBoundConstructor;
 
 /** Allocates the admitted configuration without an executor or sandbox approvals. */
 public final class InstaboxAllocateStep extends Step {
-    @DataBoundConstructor public InstaboxAllocateStep() {}
-    @Override public StepExecution start(StepContext context) { return new Execution(context); }
+    @DataBoundConstructor
+    public InstaboxAllocateStep() {}
+
+    @Override
+    public StepExecution start(StepContext context) {
+        return new Execution(context);
+    }
 
     private static final class Execution extends StepExecution {
         private static final long serialVersionUID = 1L;
         private volatile boolean stopped;
         private boolean waitingLogged;
         private transient ScheduledFuture<?> pending;
-        Execution(StepContext context) { super(context); }
-        @Override public boolean start() { schedule(0); return false; }
-        @Override public void onResume() { schedule(0); }
+
+        Execution(StepContext context) {
+            super(context);
+        }
+
+        @Override
+        public boolean start() {
+            schedule(0);
+            return false;
+        }
+
+        @Override
+        public void onResume() {
+            schedule(0);
+        }
 
         private synchronized void schedule(long seconds) {
             if (!stopped) pending = Timer.get().schedule(this::allocate, seconds, TimeUnit.SECONDS);
@@ -36,17 +53,23 @@ public final class InstaboxAllocateStep extends Step {
             if (stopped) return;
             try {
                 Run<?, ?> run = getContext().get(Run.class);
-                var actions = run == null ? java.util.List.<InstaboxBuildConfiguration>of()
+                var actions = run == null
+                        ? java.util.List.<InstaboxBuildConfiguration>of()
                         : run.getActions(InstaboxBuildConfiguration.class);
-                if (actions.size() != 1) throw new IOException("A single trusted InstaBox build configuration is required");
+                if (actions.size() != 1)
+                    throw new IOException("A single trusted InstaBox build configuration is required");
                 String node = actions.getFirst().allocate(run);
                 if (stopped) actions.getFirst().retire(run);
                 else getContext().onSuccess(node);
             } catch (InstaboxCloud.CapacityUnavailableException capacity) {
                 if (!waitingLogged) {
                     waitingLogged = true;
-                    try { getContext().get(TaskListener.class).getLogger().println("Waiting for InstaBox cloud capacity"); }
-                    catch (IOException | InterruptedException failure) { getContext().onFailure(failure); return; }
+                    try {
+                        getContext().get(TaskListener.class).getLogger().println("Waiting for InstaBox cloud capacity");
+                    } catch (IOException | InterruptedException failure) {
+                        getContext().onFailure(failure);
+                        return;
+                    }
                 }
                 schedule(1);
             } catch (Exception failure) {
@@ -54,7 +77,8 @@ public final class InstaboxAllocateStep extends Step {
             }
         }
 
-        @Override public void stop(Throwable cause) throws Exception {
+        @Override
+        public void stop(Throwable cause) throws Exception {
             synchronized (this) {
                 stopped = true;
                 if (pending != null) pending.cancel(false);
@@ -67,9 +91,21 @@ public final class InstaboxAllocateStep extends Step {
         }
     }
 
-    @Extension public static final class DescriptorImpl extends StepDescriptor {
-        @Override public String getFunctionName() { return "instaboxAllocate"; }
-        @Override public String getDisplayName() { return "Allocate the admitted InstaBox machine"; }
-        @Override public Set<? extends Class<?>> getRequiredContext() { return Set.of(Run.class, TaskListener.class); }
+    @Extension
+    public static final class DescriptorImpl extends StepDescriptor {
+        @Override
+        public String getFunctionName() {
+            return "instaboxAllocate";
+        }
+
+        @Override
+        public String getDisplayName() {
+            return "Allocate the admitted InstaBox machine";
+        }
+
+        @Override
+        public Set<? extends Class<?>> getRequiredContext() {
+            return Set.of(Run.class, TaskListener.class);
+        }
     }
 }

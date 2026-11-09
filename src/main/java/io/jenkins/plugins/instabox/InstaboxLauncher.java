@@ -15,7 +15,8 @@ import java.util.concurrent.TimeUnit;
 public final class InstaboxLauncher extends ComputerLauncher {
     private transient Connection connection;
 
-    @Override public synchronized void launch(SlaveComputer computer, TaskListener listener)
+    @Override
+    public synchronized void launch(SlaveComputer computer, TaskListener listener)
             throws IOException, InterruptedException {
         if (!(computer.getNode() instanceof InstaboxAgent agent)) throw new IOException("Missing InstaBox node");
         if (agent.isRetiring()) return;
@@ -30,7 +31,8 @@ public final class InstaboxLauncher extends ComputerLauncher {
             var machine = agent.ensureMachine(client);
             stage = "machine readiness";
             while (!machine.ready()) {
-                if (System.currentTimeMillis() >= agent.provisioningDeadline()) throw new IOException("Machine readiness deadline expired");
+                if (System.currentTimeMillis() >= agent.provisioningDeadline())
+                    throw new IOException("Machine readiness deadline expired");
                 if (agent.isRetiring()) throw new IOException("Agent is retiring");
                 TimeUnit.SECONDS.sleep(2);
                 machine = client.get(machine.id()).orElseThrow(() -> new IOException("Owned machine disappeared"));
@@ -58,12 +60,16 @@ public final class InstaboxLauncher extends ComputerLauncher {
             stage = "SSH connection";
             connection = new Connection(token.host(), token.port());
             connection.connect((host, port, algorithm, key) -> fingerprint(key).equals(expected), 30_000, 30_000);
-            if (!connection.authenticateWithNone(token.token())) throw new IOException("SSH gateway rejected authentication");
+            if (!connection.authenticateWithNone(token.token()))
+                throw new IOException("SSH gateway rejected authentication");
             stage = "agent channel";
             Session session = connection.openSession();
             session.execCommand(launchCommand(agent));
             session.pipeStderr(new java.io.FilterOutputStream(listener.getLogger()) {
-                @Override public void close() throws IOException { flush(); }
+                @Override
+                public void close() throws IOException {
+                    flush();
+                }
             });
             computer.setChannel(session.getStdout(), session.getStdin(), listener.getLogger(), null);
             agent.markConnected();
@@ -74,7 +80,8 @@ public final class InstaboxLauncher extends ComputerLauncher {
         } catch (IOException error) {
             // Transport errors can contain authentication data. Keep them off the build log.
             String failure = error instanceof InstaboxClient.ApiException api
-                    ? "HTTP " + api.statusCode() : error.getClass().getSimpleName();
+                    ? "HTTP " + api.statusCode()
+                    : error.getClass().getSimpleName();
             listener.error("InstaBox agent launch failed during " + stage + " (" + failure
                     + "); retaining ownership until cleanup completes");
             if (provisioning && agent.deferLaunchFailure(error)) {
@@ -95,7 +102,10 @@ public final class InstaboxLauncher extends ComputerLauncher {
             agent.requestRetirement();
             throw interrupted;
         } finally {
-            if (!connected && connection != null) { connection.close(); connection = null; }
+            if (!connected && connection != null) {
+                connection.close();
+                connection = null;
+            }
             if (!connected && token != null && agent.getMachineId() != null) {
                 client.revokeToken(agent.getMachineId(), token.tokenId());
             }
@@ -113,20 +123,26 @@ public final class InstaboxLauncher extends ComputerLauncher {
         String temporary = InstaboxValidation.validatePath(agent.tempDirectory());
         String java = agent.javaExecutable();
         if (!"java".equals(java)) InstaboxValidation.validatePath(java);
-        return "cd '" + directory + "' && export TMPDIR='" + temporary + "' && exec '" + java
-                + "' -Djava.io.tmpdir='" + temporary + "' -jar agent.jar -workDir '" + directory + "'";
+        return "cd '" + directory + "' && export TMPDIR='" + temporary + "' && exec '" + java + "' -Djava.io.tmpdir='"
+                + temporary + "' -jar agent.jar -workDir '" + directory + "'";
     }
 
     static String fingerprint(byte[] key) throws IOException {
         try {
-            return "SHA256:" + Base64.getEncoder().withoutPadding().encodeToString(
-                    MessageDigest.getInstance("SHA-256").digest(key));
+            return "SHA256:"
+                    + Base64.getEncoder()
+                            .withoutPadding()
+                            .encodeToString(MessageDigest.getInstance("SHA-256").digest(key));
         } catch (NoSuchAlgorithmException error) {
             throw new IOException("SHA-256 unavailable", error);
         }
     }
 
-    @Override public synchronized void afterDisconnect(SlaveComputer computer, TaskListener listener) {
-        if (connection != null) { connection.close(); connection = null; }
+    @Override
+    public synchronized void afterDisconnect(SlaveComputer computer, TaskListener listener) {
+        if (connection != null) {
+            connection.close();
+            connection = null;
+        }
     }
 }

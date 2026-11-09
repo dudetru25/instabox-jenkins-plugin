@@ -29,36 +29,70 @@ public final class InstaboxMachineConfiguration implements Serializable {
     }
 
     public static InstaboxMachineConfiguration fromMap(Map<String, ?> value) {
-        if (value == null || !value.keySet().equals(Set.of("schemaVersion", "snapshotId", "vcpus", "memoryMiB", "diskGiB"))
+        if (value == null
+                || !value.keySet().equals(Set.of("schemaVersion", "snapshotId", "vcpus", "memoryMiB", "diskGiB"))
                 || !(value.get("snapshotId") instanceof String snapshotId)) {
-            throw new IllegalArgumentException("Machine configuration requires exactly version, snapshot, CPU, memory and storage");
+            throw new IllegalArgumentException(
+                    "Machine configuration requires exactly version, snapshot, CPU, memory and storage");
         }
-        return new InstaboxMachineConfiguration(integer(value, "schemaVersion"), snapshotId,
-                integer(value, "vcpus"), integer(value, "memoryMiB"), integer(value, "diskGiB"));
+        return new InstaboxMachineConfiguration(
+                integer(value, "schemaVersion"),
+                snapshotId,
+                integer(value, "vcpus"),
+                integer(value, "memoryMiB"),
+                integer(value, "diskGiB"));
     }
 
     private static int integer(Map<String, ?> value, String field) {
         Object raw = value.get(field);
         // Groovy and JSON callers may represent an integral value as either type.
         if (raw instanceof Integer number) return number;
-        if (raw instanceof Long number && number >= Integer.MIN_VALUE && number <= Integer.MAX_VALUE) return number.intValue();
+        if (raw instanceof Long number && number >= Integer.MIN_VALUE && number <= Integer.MAX_VALUE)
+            return number.intValue();
         throw new IllegalArgumentException("Machine configuration requires an integer for " + field);
     }
 
-    public int getSchemaVersion() { return schemaVersion; }
-    public String getSnapshotId() { return snapshotId; }
-    public int getVcpus() { return vcpus; }
-    public int getMemoryMiB() { return memoryMiB; }
-    public int getDiskGiB() { return diskGiB; }
+    public int getSchemaVersion() {
+        return schemaVersion;
+    }
+
+    public String getSnapshotId() {
+        return snapshotId;
+    }
+
+    public int getVcpus() {
+        return vcpus;
+    }
+
+    public int getMemoryMiB() {
+        return memoryMiB;
+    }
+
+    public int getDiskGiB() {
+        return diskGiB;
+    }
 
     Map<String, Object> toMap() {
-        return Map.of("schemaVersion", schemaVersion, "snapshotId", snapshotId,
-                "vcpus", vcpus, "memoryMiB", memoryMiB, "diskGiB", diskGiB);
+        return Map.of(
+                "schemaVersion",
+                schemaVersion,
+                "snapshotId",
+                snapshotId,
+                "vcpus",
+                vcpus,
+                "memoryMiB",
+                memoryMiB,
+                "diskGiB",
+                diskGiB);
     }
 
     boolean matches(InstaboxMachineConfiguration other) {
-        return other != null && schemaVersion == other.schemaVersion && snapshotId.equals(other.snapshotId)
-                && vcpus == other.vcpus && memoryMiB == other.memoryMiB && diskGiB == other.diskGiB;
+        return other != null
+                && schemaVersion == other.schemaVersion
+                && snapshotId.equals(other.snapshotId)
+                && vcpus == other.vcpus
+                && memoryMiB == other.memoryMiB
+                && diskGiB == other.diskGiB;
     }
 
     private Object readResolve() {

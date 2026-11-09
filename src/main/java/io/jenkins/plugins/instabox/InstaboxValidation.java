@@ -34,26 +34,31 @@ final class InstaboxValidation {
     static String validatePath(String value) {
         String path = required(value, "absolute remote path");
         if (!path.matches("/(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+")
-                || Arrays.stream(path.substring(1).split("/")).anyMatch(part -> part.equals(".") || part.equals(".."))) {
+                || Arrays.stream(path.substring(1).split("/"))
+                        .anyMatch(part -> part.equals(".") || part.equals(".."))) {
             throw new IllegalArgumentException("Use a dedicated absolute POSIX path without traversal or shell syntax");
         }
         return path;
     }
 
     static String legacyPath(String value) {
-        return validatePath(required(value, "legacy remote path").replaceAll("/+", "/").replaceAll("/$", ""));
+        return validatePath(
+                required(value, "legacy remote path").replaceAll("/+", "/").replaceAll("/$", ""));
     }
 
     static String validateEndpoint(String value) {
         String endpoint = required(value, "API endpoint");
         URI uri = URI.create(endpoint);
-        if (!"https".equals(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null
-                || uri.getRawQuery() != null || uri.getRawFragment() != null
-                || uri.getPort() == 0 || uri.getPort() > 65535
+        if (!"https".equals(uri.getScheme())
+                || uri.getHost() == null
+                || uri.getUserInfo() != null
+                || uri.getRawQuery() != null
+                || uri.getRawFragment() != null
+                || uri.getPort() == 0
+                || uri.getPort() > 65535
                 || !(uri.getPath().isEmpty() || "/".equals(uri.getPath()))) {
             throw new IllegalArgumentException("InstaBox endpoint must be an HTTPS origin");
         }
         return endpoint;
     }
-
 }

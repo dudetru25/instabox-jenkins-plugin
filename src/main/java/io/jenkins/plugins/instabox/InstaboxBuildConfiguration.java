@@ -27,12 +27,21 @@ public final class InstaboxBuildConfiguration extends InvisibleAction implements
     private boolean closed;
     private transient Run<?, ?> owner;
 
-    public InstaboxBuildConfiguration(String cloudName, String jobName, int buildNumber,
-            String sourceParameter, String sourceSha, Map<String, ?> configuration) {
+    public InstaboxBuildConfiguration(
+            String cloudName,
+            String jobName,
+            int buildNumber,
+            String sourceParameter,
+            String sourceSha,
+            Map<String, ?> configuration) {
         Jenkins.get().checkPermission(Jenkins.ADMINISTER);
-        if (jobName == null || !jobName.matches("[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*") || buildNumber < 1
-                || sourceParameter == null || !sourceParameter.matches("[A-Z][A-Z0-9_]{0,127}")
-                || sourceSha == null || !sourceSha.matches("[a-f0-9]{40}")) {
+        if (jobName == null
+                || !jobName.matches("[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*")
+                || buildNumber < 1
+                || sourceParameter == null
+                || !sourceParameter.matches("[A-Z][A-Z0-9_]{0,127}")
+                || sourceSha == null
+                || !sourceSha.matches("[a-f0-9]{40}")) {
             throw new IllegalArgumentException("An exact admitted job, build number and source revision are required");
         }
         this.configuration = InstaboxMachineConfiguration.fromMap(configuration);
@@ -46,30 +55,61 @@ public final class InstaboxBuildConfiguration extends InvisibleAction implements
         this.sourceSha = sourceSha;
     }
 
-    public String getCloudName() { return cloudName; }
-    public Map<String, Object> getConfiguration() { return configuration.toMap(); }
-    public String getBuildId() { return buildId; }
-    public String getSourceParameter() { return sourceParameter; }
-    public String getSourceSha() { return sourceSha; }
-    public synchronized String getNodeName() { return nodeName; }
+    public String getCloudName() {
+        return cloudName;
+    }
+
+    public Map<String, Object> getConfiguration() {
+        return configuration.toMap();
+    }
+
+    public String getBuildId() {
+        return buildId;
+    }
+
+    public String getSourceParameter() {
+        return sourceParameter;
+    }
+
+    public String getSourceSha() {
+        return sourceSha;
+    }
+
+    public synchronized String getNodeName() {
+        return nodeName;
+    }
+
     public synchronized String getExpectedNodeName() {
         return InstaboxCloud.configuredNodeName(cloudName, requestId());
     }
-    @Override public synchronized void onAttached(Run<?, ?> run) { owner = buildId.equals(run.getExternalizableId()) ? run : null; }
-    @Override public void onLoad(Run<?, ?> run) { onAttached(run); }
+
+    @Override
+    public synchronized void onAttached(Run<?, ?> run) {
+        owner = buildId.equals(run.getExternalizableId()) ? run : null;
+    }
+
+    @Override
+    public void onLoad(Run<?, ?> run) {
+        onAttached(run);
+    }
 
     private String requestId() {
         return "build-" + UUID.nameUUIDFromBytes(buildId.getBytes(StandardCharsets.UTF_8));
     }
 
     synchronized String allocate(Run<?, ?> run) throws IOException, hudson.model.Descriptor.FormException {
-        if (owner != run || closed || !run.isBuilding() || run.getActions(InstaboxBuildConfiguration.class).size() != 1) {
+        if (owner != run
+                || closed
+                || !run.isBuilding()
+                || run.getActions(InstaboxBuildConfiguration.class).size() != 1) {
             throw new IOException("The admitted machine configuration does not own this active build");
         }
         var parameters = run.getActions(ParametersAction.class);
         var supplied = parameters.size() == 1 ? parameters.getFirst().getAllParameters() : java.util.List.of();
-        if (supplied.size() != 1 || !(supplied.getFirst() instanceof StringParameterValue value)
-                || !sourceParameter.equals(value.getName()) || !sourceSha.equals(value.getValue())) {
+        if (supplied.size() != 1
+                || !(supplied.getFirst() instanceof StringParameterValue value)
+                || !sourceParameter.equals(value.getName())
+                || !sourceSha.equals(value.getValue())) {
             throw new IOException("Admitted machine configuration does not match the build source revision");
         }
         if (!(Jenkins.get().getCloud(cloudName) instanceof InstaboxCloud cloud)) {
@@ -78,7 +118,10 @@ public final class InstaboxBuildConfiguration extends InvisibleAction implements
         // Only a validated action created by an administrator can reach this privileged boundary.
         try (var ignored = ACL.as2(ACL.SYSTEM2)) {
             String allocated = cloud.provisionConfiguredAgent(requestId(), configuration.toMap());
-            if (nodeName == null) { nodeName = allocated; run.save(); }
+            if (nodeName == null) {
+                nodeName = allocated;
+                run.save();
+            }
             return allocated;
         }
     }
@@ -89,7 +132,8 @@ public final class InstaboxBuildConfiguration extends InvisibleAction implements
         run.save();
         String expected = getExpectedNodeName();
         var node = Jenkins.get().getNode(expected);
-        if (node instanceof InstaboxAgent agent && cloudName.equals(agent.getCloudName())
+        if (node instanceof InstaboxAgent agent
+                && cloudName.equals(agent.getCloudName())
                 && agent.matchesRequest(requestId(), configuration)) {
             agent.requestRetirement();
             if (agent.toComputer() instanceof hudson.slaves.SlaveComputer computer
@@ -99,19 +143,26 @@ public final class InstaboxBuildConfiguration extends InvisibleAction implements
         }
     }
 
-    @Extension public static final class Environment extends EnvironmentContributor {
-        @Override public void buildEnvironmentFor(Run run, hudson.EnvVars environment, TaskListener listener) throws IOException {
+    @Extension
+    public static final class Environment extends EnvironmentContributor {
+        @Override
+        public void buildEnvironmentFor(Run run, hudson.EnvVars environment, TaskListener listener) throws IOException {
             var actions = run.getActions(InstaboxBuildConfiguration.class);
             if (actions.size() > 1) throw new IOException("Build has conflicting admitted machine configurations");
             if (!actions.isEmpty()) environment.put("INSTABOX_MACHINE_CONFIGURED", "true");
         }
     }
 
-    @Extension public static final class Lifecycle extends RunListener<Run<?, ?>> {
-        @Override public void onCompleted(Run<?, ?> run, TaskListener listener) {
+    @Extension
+    public static final class Lifecycle extends RunListener<Run<?, ?>> {
+        @Override
+        public void onCompleted(Run<?, ?> run, TaskListener listener) {
             for (var action : run.getActions(InstaboxBuildConfiguration.class)) {
-                try { action.retire(run); }
-                catch (IOException error) { listener.error("InstaBox retirement is incomplete; ownership is retained"); }
+                try {
+                    action.retire(run);
+                } catch (IOException error) {
+                    listener.error("InstaBox retirement is incomplete; ownership is retained");
+                }
             }
         }
     }
