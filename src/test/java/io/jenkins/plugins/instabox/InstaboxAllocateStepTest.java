@@ -13,46 +13,75 @@ import org.jvnet.hudson.test.JenkinsRule;
 
 /** Exercises the real sandbox-to-native step boundary; no provider credential is installed. */
 public class InstaboxAllocateStepTest {
-    @Rule public JenkinsRule jenkins = new JenkinsRule();
+    @Rule
+    public JenkinsRule jenkins = new JenkinsRule();
 
     private InstaboxCloud cloud() {
-        var cloud = new InstaboxCloud("fixture-step-cloud", "https://provider.invalid", "fixture-credential",
-                "fixture-linux", "ci", "/data/fixture-agent", "java -version", 1, 8, 16384, 20, 60);
+        var cloud = new InstaboxCloud(
+                "fixture-step-cloud",
+                "https://provider.invalid",
+                "fixture-credential",
+                "fixture-linux",
+                "ci",
+                "/data/fixture-agent",
+                "java -version",
+                1,
+                8,
+                16384,
+                20,
+                60);
         cloud.setResizeDiskGiB(200);
         jenkins.jenkins.clouds.add(cloud);
         return cloud;
     }
 
     private Map<String, Object> configuration() {
-        return Map.of("schemaVersion", 1, "snapshotId", "sn_00000000000000000000000000",
-                "vcpus", 8, "memoryMiB", 16384, "diskGiB", 200);
+        return Map.of(
+                "schemaVersion",
+                1,
+                "snapshotId",
+                "sn_00000000000000000000000000",
+                "vcpus",
+                8,
+                "memoryMiB",
+                16384,
+                "diskGiB",
+                200);
     }
 
     private InstaboxBuildConfiguration action(WorkflowJob job) {
-        return new InstaboxBuildConfiguration("fixture-step-cloud", job.getFullName(), job.getNextBuildNumber(),
-                "SOURCE_SHA", "a".repeat(40), configuration());
+        return new InstaboxBuildConfiguration(
+                "fixture-step-cloud",
+                job.getFullName(),
+                job.getNextBuildNumber(),
+                "SOURCE_SHA",
+                "a".repeat(40),
+                configuration());
     }
 
     private hudson.model.ParametersAction source(String revision) {
         return new hudson.model.ParametersAction(new hudson.model.StringParameterValue("SOURCE_SHA", revision));
     }
 
-    @Test public void sandboxedAllocationRequiresTheAdministratorAttachedBuildAction() throws Exception {
+    @Test
+    public void sandboxedAllocationRequiresTheAdministratorAttachedBuildAction() throws Exception {
         cloud();
         var job = jenkins.createProject(WorkflowJob.class, "fixture-step");
         job.setDefinition(new CpsFlowDefinition("instaboxAllocate()", true));
         var missing = jenkins.assertBuildStatus(Result.FAILURE, job.scheduleBuild2(0));
         jenkins.assertLogContains("single trusted InstaBox build configuration", missing);
         assertTrue(jenkins.jenkins.getNodes().isEmpty());
-        var mismatch = jenkins.assertBuildStatus(Result.FAILURE,
-                job.scheduleBuild2(0, source("b".repeat(40)), action(job)));
+        var mismatch =
+                jenkins.assertBuildStatus(Result.FAILURE, job.scheduleBuild2(0, source("b".repeat(40)), action(job)));
         jenkins.assertLogContains("does not match the build source revision", mismatch);
         assertTrue(jenkins.jenkins.getNodes().isEmpty());
         var action = action(job);
-        job.setDefinition(new CpsFlowDefinition(
-                "assert instaboxAllocate() == '" + action.getExpectedNodeName() + "'", true));
+        job.setDefinition(
+                new CpsFlowDefinition("assert instaboxAllocate() == '" + action.getExpectedNodeName() + "'", true));
         var run = jenkins.assertBuildStatusSuccess(job.scheduleBuild2(0, source("a".repeat(40)), action));
-        assertEquals(action.getConfiguration(), run.getAction(InstaboxBuildConfiguration.class).getConfiguration());
+        assertEquals(
+                action.getConfiguration(),
+                run.getAction(InstaboxBuildConfiguration.class).getConfiguration());
         assertEquals(action.getExpectedNodeName(), action.getNodeName());
         // Completion requests cleanup even when this Pipeline never enters its allocated node.
         var node = (InstaboxAgent) jenkins.jenkins.getNode(action.getNodeName());
@@ -62,7 +91,8 @@ public class InstaboxAllocateStepTest {
         assertEquals(run.getExternalizableId(), action.getBuildId());
     }
 
-    @Test public void cancellationWhileCapacityIsFullCreatesNoExtraMachine() throws Exception {
+    @Test
+    public void cancellationWhileCapacityIsFullCreatesNoExtraMachine() throws Exception {
         var cloud = cloud();
         String holderName = cloud.provisionConfiguredAgent("fixture-capacity-holder", configuration());
         var holder = (InstaboxAgent) jenkins.jenkins.getNode(holderName);

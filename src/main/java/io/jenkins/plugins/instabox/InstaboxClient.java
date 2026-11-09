@@ -1,22 +1,22 @@
 package io.jenkins.plugins.instabox;
 
-import java.io.IOException;
 import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.HashSet;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
-import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.Flow;
@@ -26,15 +26,29 @@ import net.sf.json.JSONObject;
 /** A bounded client for the documented InstaBox API. Response bodies never enter errors. */
 public final class InstaboxClient {
     private static final int RESPONSE_LIMIT = 2 * 1024 * 1024;
-    private static final Set<String> STATES = Set.of("creating", "starting", "running", "stopping", "stopped",
-            "suspending", "suspended", "resuming", "deleting", "error");
+    private static final Set<String> STATES = Set.of(
+            "creating",
+            "starting",
+            "running",
+            "stopping",
+            "stopped",
+            "suspending",
+            "suspended",
+            "resuming",
+            "deleting",
+            "error");
     private final URI endpoint;
     private final String apiKey;
     private final HttpClient http;
 
     public InstaboxClient(String endpoint, String apiKey) {
-        this(endpoint, apiKey, HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15))
-                .followRedirects(HttpClient.Redirect.NEVER).build());
+        this(
+                endpoint,
+                apiKey,
+                HttpClient.newBuilder()
+                        .connectTimeout(Duration.ofSeconds(15))
+                        .followRedirects(HttpClient.Redirect.NEVER)
+                        .build());
     }
 
     InstaboxClient(String endpoint, String apiKey, HttpClient http) {
@@ -51,24 +65,33 @@ public final class InstaboxClient {
     }
 
     public record Machine(String id, String name, String state, boolean ready, String creationOperationId) {
-        public Machine(String id, String name, String state, boolean ready) { this(id, name, state, ready, null); }
+        public Machine(String id, String name, String state, boolean ready) {
+            this(id, name, state, ready, null);
+        }
     }
 
     public record SshToken(String host, int port, String token, String hostKeyFingerprint, String tokenId) {
-        @Override public String toString() { return "SshToken[redacted]"; }
+        @Override
+        public String toString() {
+            return "SshToken[redacted]";
+        }
     }
 
     public static final class ApiException extends IOException {
         private final int statusCode;
+
         ApiException(int statusCode, String operation) {
             super("InstaBox " + operation + " failed (HTTP " + statusCode + ")");
             this.statusCode = statusCode;
         }
-        public int statusCode() { return statusCode; }
+
+        public int statusCode() {
+            return statusCode;
+        }
     }
 
-    static String createRequest(String name, String template, int vcpus, int memoryMiB,
-            int maxRunMinutes, int provisioningSeconds) {
+    static String createRequest(
+            String name, String template, int vcpus, int memoryMiB, int maxRunMinutes, int provisioningSeconds) {
         requireName(name);
         InstaboxValidation.validateTemplate(template);
         InstaboxValidation.validateSize(vcpus, memoryMiB);
@@ -82,8 +105,8 @@ public final class InstaboxClient {
         return finishCreateRequest(body, maxRunMinutes, provisioningSeconds);
     }
 
-    static String snapshotCreateRequest(String name, InstaboxMachineConfiguration configuration,
-            int maxRunMinutes, int provisioningSeconds) {
+    static String snapshotCreateRequest(
+            String name, InstaboxMachineConfiguration configuration, int maxRunMinutes, int provisioningSeconds) {
         requireName(name);
         JSONObject body = new JSONObject();
         body.put("name", name);
@@ -105,8 +128,8 @@ public final class InstaboxClient {
         return body.toString();
     }
 
-    static String legacyCreateRequest(String name, String template, int vcpus, int memoryMiB,
-            int diskGiB, int maxRunMinutes) {
+    static String legacyCreateRequest(
+            String name, String template, int vcpus, int memoryMiB, int diskGiB, int maxRunMinutes) {
         JSONObject body = new JSONObject();
         body.put("name", name);
         body.put("templateId", template);
@@ -124,7 +147,8 @@ public final class InstaboxClient {
 
     Machine create(String name, String requestBody, String idempotencyKey) throws IOException, InterruptedException {
         requireName(name);
-        if (requestBody == null || requestBody.isBlank()) throw new IOException("Persisted creation request unavailable");
+        if (requestBody == null || requestBody.isBlank())
+            throw new IOException("Persisted creation request unavailable");
         if (!name.equals(string(json(requestBody.getBytes(StandardCharsets.UTF_8)), "name"))) {
             throw new IOException("Persisted creation request ownership mismatch");
         }
@@ -132,8 +156,15 @@ public final class InstaboxClient {
             throw new IllegalArgumentException("Invalid provisioning identity");
         }
         // Replay exactly the persisted bytes. Never rebuild an in-flight request after an upgrade.
-        JSONObject result = json(call("POST", "/v1/machines", requestBody.getBytes(StandardCharsets.UTF_8),
-                "application/json", idempotencyKey, null, 45, Set.of(202)));
+        JSONObject result = json(call(
+                "POST",
+                "/v1/machines",
+                requestBody.getBytes(StandardCharsets.UTF_8),
+                "application/json",
+                idempotencyKey,
+                null,
+                45,
+                Set.of(202)));
         if (!"create".equals(string(result, "type"))) throw invalid();
         String id = string(result, "machineId");
         requireResponseId(id, "m_");
@@ -150,11 +181,13 @@ public final class InstaboxClient {
         requireId(operationId, "op_");
         requireId(machineId, "m_");
         long remainingMillis = Math.max(0, deadline - System.currentTimeMillis());
-        long monotonicDeadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(remainingMillis);
+        long monotonicDeadline =
+                System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(remainingMillis);
         while (System.nanoTime() < monotonicDeadline) {
-            JSONObject operation = json(call("GET", "/v1/operations/" + operationId + "?wait=25s",
-                    null, null, null, null, 40, Set.of(200)));
-            if (!operationId.equals(string(operation, "id")) || !machineId.equals(string(operation, "machineId"))
+            JSONObject operation = json(call(
+                    "GET", "/v1/operations/" + operationId + "?wait=25s", null, null, null, null, 40, Set.of(200)));
+            if (!operationId.equals(string(operation, "id"))
+                    || !machineId.equals(string(operation, "machineId"))
                     || !"create".equals(string(operation, "type"))) throw invalid();
             String state = string(operation, "state");
             if ("succeeded".equals(state)) return;
@@ -165,7 +198,9 @@ public final class InstaboxClient {
     }
 
     static final class CreationFailedException extends IOException {
-        CreationFailedException() { super("InstaBox creation operation failed"); }
+        CreationFailedException() {
+            super("InstaBox creation operation failed");
+        }
     }
 
     /** Grows /data on a running machine. Creation accepts only the template disk size. */
@@ -176,8 +211,15 @@ public final class InstaboxClient {
         if (current == sizeGiB) return;
         if (current > sizeGiB) throw new IOException("Requested disk size would shrink the owned machine");
         byte[] body = ("{\"persistentDiskGiB\":" + sizeGiB + ",\"metadata\":null}").getBytes(StandardCharsets.UTF_8);
-        call("PATCH", "/v1/machines/" + id, body, "application/json", "resize-" + id + "-" + sizeGiB,
-                null, 45, Set.of(200, 202));
+        call(
+                "PATCH",
+                "/v1/machines/" + id,
+                body,
+                "application/json",
+                "resize-" + id + "-" + sizeGiB,
+                null,
+                45,
+                Set.of(200, 202));
         long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MINUTES.toNanos(5);
         while (true) {
             if (diskSize(id) == sizeGiB) return;
@@ -188,8 +230,10 @@ public final class InstaboxClient {
 
     private int diskSize(String id) throws IOException, InterruptedException {
         JSONObject object = json(call("GET", "/v1/machines/" + id, null, null, null, null, 45, Set.of(200)));
-        if (!id.equals(machine(object).id()) || !(object.get("storage") instanceof JSONObject storage)
-                || !(storage.get("sizeGiB") instanceof Integer size) || size < 1) throw invalid();
+        if (!id.equals(machine(object).id())
+                || !(object.get("storage") instanceof JSONObject storage)
+                || !(storage.get("sizeGiB") instanceof Integer size)
+                || size < 1) throw invalid();
         return size;
     }
 
@@ -215,8 +259,8 @@ public final class InstaboxClient {
             }
             Object rawCursor = result.get("nextCursor");
             if (rawCursor == null || rawCursor == net.sf.json.JSONNull.getInstance()) return Optional.ofNullable(found);
-            if (!(rawCursor instanceof String next) || next.isBlank() || next.length() > 4096
-                    || !cursors.add(next)) throw invalid();
+            if (!(rawCursor instanceof String next) || next.isBlank() || next.length() > 4096 || !cursors.add(next))
+                throw invalid();
             cursor = next;
         }
         throw new IOException("InstaBox machine listing exceeded its page bound");
@@ -236,9 +280,10 @@ public final class InstaboxClient {
         Optional<Machine> machine = get(id);
         if (machine.isEmpty()) return;
         if (!name.equals(machine.get().name())) throw new IOException("InstaBox machine ownership does not match");
-        if ("creating".equals(machine.get().state())) throw new IOException("Owned machine creation is still in progress");
-        JSONObject operation = json(call("DELETE", "/v1/machines/" + id, null, null,
-                "delete-" + id, id, 45, Set.of(202, 404)));
+        if ("creating".equals(machine.get().state()))
+            throw new IOException("Owned machine creation is still in progress");
+        JSONObject operation =
+                json(call("DELETE", "/v1/machines/" + id, null, null, "delete-" + id, id, 45, Set.of(202, 404)));
         if (operation == null) return;
         if (!id.equals(string(operation, "machineId")) || !"delete".equals(string(operation, "type"))) throw invalid();
     }
@@ -248,8 +293,15 @@ public final class InstaboxClient {
         JSONObject body = new JSONObject();
         body.put("name", "jenkins-agent");
         body.put("ttlSeconds", 3600);
-        JSONObject token = json(call("POST", "/v1/machines/" + id + "/ssh-tokens",
-                body.toString().getBytes(StandardCharsets.UTF_8), "application/json", null, null, 45, Set.of(201)));
+        JSONObject token = json(call(
+                "POST",
+                "/v1/machines/" + id + "/ssh-tokens",
+                body.toString().getBytes(StandardCharsets.UTF_8),
+                "application/json",
+                null,
+                null,
+                45,
+                Set.of(201)));
         if (!id.equals(string(token, "machineId"))) throw invalid();
         String tokenId = string(token, "id");
         requireResponseId(tokenId, "cn_");
@@ -259,8 +311,11 @@ public final class InstaboxClient {
         int port = integer(token, "port");
         // The authenticated API selects the SSH gateway, which can differ from the API origin.
         // The launcher also requires this response's host-key fingerprint before authentication.
-        if (host.length() > 253 || !host.matches("[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
-                + "(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+") || port < 1 || port > 65535
+        if (host.length() > 253
+                || !host.matches("[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+                        + "(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+")
+                || port < 1
+                || port > 65535
                 || !value.matches("ibssh_[A-Za-z0-9_-]{16,512}")
                 || !fingerprint.matches("SHA256:[A-Za-z0-9+/]{43}=?")) throw invalid();
         return new SshToken(host, port, value, fingerprint, tokenId);
@@ -269,8 +324,15 @@ public final class InstaboxClient {
     public void revokeToken(String machineId, String tokenId) throws IOException, InterruptedException {
         requireId(machineId, "m_");
         requireId(tokenId, "cn_");
-        call("DELETE", "/v1/machines/" + machineId + "/ssh-tokens/" + tokenId,
-                null, null, null, null, 45, Set.of(204, 404));
+        call(
+                "DELETE",
+                "/v1/machines/" + machineId + "/ssh-tokens/" + tokenId,
+                null,
+                null,
+                null,
+                null,
+                45,
+                Set.of(204, 404));
     }
 
     public void upload(String machineId, String path, byte[] bytes) throws IOException, InterruptedException {
@@ -279,9 +341,17 @@ public final class InstaboxClient {
         if (bytes == null || bytes.length > 64 * 1024 * 1024) {
             throw new IllegalArgumentException("Invalid agent upload");
         }
-        JSONObject uploaded = json(call("PUT", "/v1/machines/" + machineId + "/files?path=" + encode(path)
-                + "&parents=true&mode=0600", bytes, "application/octet-stream", null, null, 90, Set.of(200, 201)));
-        if (!path.equals(string(uploaded, "path")) || integer(uploaded, "size") != bytes.length
+        JSONObject uploaded = json(call(
+                "PUT",
+                "/v1/machines/" + machineId + "/files?path=" + encode(path) + "&parents=true&mode=0600",
+                bytes,
+                "application/octet-stream",
+                null,
+                null,
+                90,
+                Set.of(200, 201)));
+        if (!path.equals(string(uploaded, "path"))
+                || integer(uploaded, "size") != bytes.length
                 || !digest(bytes).equals(string(uploaded, "sha256"))) throw invalid();
     }
 
@@ -293,9 +363,15 @@ public final class InstaboxClient {
         JSONObject body = new JSONObject();
         body.put("cmd", command);
         body.put("timeoutSeconds", timeoutSeconds);
-        JSONObject result = json(call("POST", "/v1/machines/" + machineId + "/exec",
-                body.toString().getBytes(StandardCharsets.UTF_8), "application/json", null, null,
-                timeoutSeconds + 15, Set.of(200)));
+        JSONObject result = json(call(
+                "POST",
+                "/v1/machines/" + machineId + "/exec",
+                body.toString().getBytes(StandardCharsets.UTF_8),
+                "application/json",
+                null,
+                null,
+                timeoutSeconds + 15,
+                Set.of(200)));
         string(result, "stdout");
         string(result, "stderr");
         if (integer(result, "exitCode") != 0 || bool(result, "timedOut") || bool(result, "truncated")) {
@@ -304,17 +380,31 @@ public final class InstaboxClient {
     }
 
     static final class PreparationFailedException extends IOException {
-        PreparationFailedException() { super("InstaBox agent preparation did not complete successfully"); }
+        PreparationFailedException() {
+            super("InstaBox agent preparation did not complete successfully");
+        }
     }
 
-    private byte[] call(String method, String path, byte[] body, String contentType, String idempotencyKey,
-            String confirmDelete, int timeoutSeconds, Set<Integer> accepted) throws IOException, InterruptedException {
+    private byte[] call(
+            String method,
+            String path,
+            byte[] body,
+            String contentType,
+            String idempotencyKey,
+            String confirmDelete,
+            int timeoutSeconds,
+            Set<Integer> accepted)
+            throws IOException, InterruptedException {
         HttpRequest.Builder request = HttpRequest.newBuilder(endpoint.resolve(path))
-                .timeout(Duration.ofSeconds(timeoutSeconds)).header("X-API-Key", apiKey).header("Accept", "application/json");
+                .timeout(Duration.ofSeconds(timeoutSeconds))
+                .header("X-API-Key", apiKey)
+                .header("Accept", "application/json");
         if (contentType != null) request.header("Content-Type", contentType);
         if (idempotencyKey != null) request.header("Idempotency-Key", idempotencyKey);
         if (confirmDelete != null) request.header("X-Confirm-Delete", confirmDelete);
-        request.method(method, body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofByteArray(body));
+        request.method(
+                method,
+                body == null ? HttpRequest.BodyPublishers.noBody() : HttpRequest.BodyPublishers.ofByteArray(body));
         HttpResponse<byte[]> response;
         try {
             response = http.send(request.build(), info -> new LimitedBody());
@@ -330,12 +420,20 @@ public final class InstaboxClient {
         private final CompletableFuture<byte[]> result = new CompletableFuture<>();
         private final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
         private Flow.Subscription subscription;
-        @Override public CompletionStage<byte[]> getBody() { return result; }
-        @Override public void onSubscribe(Flow.Subscription value) {
+
+        @Override
+        public CompletionStage<byte[]> getBody() {
+            return result;
+        }
+
+        @Override
+        public void onSubscribe(Flow.Subscription value) {
             subscription = value;
             value.request(1);
         }
-        @Override public void onNext(List<ByteBuffer> chunks) {
+
+        @Override
+        public void onNext(List<ByteBuffer> chunks) {
             for (ByteBuffer chunk : chunks) {
                 if (chunk.remaining() > RESPONSE_LIMIT - bytes.size()) {
                     subscription.cancel();
@@ -348,8 +446,16 @@ public final class InstaboxClient {
             }
             subscription.request(1);
         }
-        @Override public void onError(Throwable error) { result.completeExceptionally(error); }
-        @Override public void onComplete() { result.complete(bytes.toByteArray()); }
+
+        @Override
+        public void onError(Throwable error) {
+            result.completeExceptionally(error);
+        }
+
+        @Override
+        public void onComplete() {
+            result.complete(bytes.toByteArray());
+        }
     }
 
     private static JSONObject json(byte[] bytes) throws IOException {
@@ -392,19 +498,26 @@ public final class InstaboxClient {
     }
 
     private static void requireName(String name) {
-        if (name == null || !name.matches("[a-z0-9][a-z0-9-]{0,62}")) throw new IllegalArgumentException("Invalid machine name");
+        if (name == null || !name.matches("[a-z0-9][a-z0-9-]{0,62}"))
+            throw new IllegalArgumentException("Invalid machine name");
     }
 
     private static void requireId(String id, String prefix) {
-        if (id == null || !id.matches(prefix + "[a-z0-9]{26}")) throw new IllegalArgumentException("Invalid provider identifier");
+        if (id == null || !id.matches(prefix + "[a-z0-9]{26}"))
+            throw new IllegalArgumentException("Invalid provider identifier");
     }
 
     private static void requireResponseId(String id, String prefix) throws IOException {
         if (!id.matches(prefix + "[a-z0-9]{26}")) throw invalid();
     }
 
-    private static String encode(String value) { return URLEncoder.encode(value, StandardCharsets.UTF_8); }
-    private static IOException invalid() { return new IOException("InstaBox returned an invalid API response"); }
+    private static String encode(String value) {
+        return URLEncoder.encode(value, StandardCharsets.UTF_8);
+    }
+
+    private static IOException invalid() {
+        return new IOException("InstaBox returned an invalid API response");
+    }
 
     private static String digest(byte[] bytes) {
         try {

@@ -1,12 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
   <modelVersion>4.0.0</modelVersion>
-  <parent><groupId>org.jenkins-ci.plugins</groupId><artifactId>plugin</artifactId><version>6.2236.v12dd4c483242</version><relativePath/></parent>
-  <groupId>io.jenkins.plugins</groupId><artifactId>instabox</artifactId><version>0.1.0-SNAPSHOT</version><packaging>hpi</packaging>
+  <parent>
+    <groupId>org.jenkins-ci.plugins</groupId>
+    <artifactId>plugin</artifactId>
+    <version>6.2236.v12dd4c483242</version>
+    <relativePath />
+  </parent>
+  <groupId>io.jenkins.plugins</groupId>
+  <artifactId>instabox</artifactId>
+  <version>0.1.0-SNAPSHOT</version>
+  <packaging>hpi</packaging>
   <name>InstaBox</name>
   <url>https://github.com/dudetru25/instabox-jenkins-plugin</url>
-  <properties><jenkins.version>2.580.2</jenkins.version><maven.compiler.release>21</maven.compiler.release><maven.compiler.testRelease>21</maven.compiler.testRelease><argLine>-Xms128m -Xmx768m -XX:MaxMetaspaceSize=256m @{jenkins.addOpens} @{jenkins.insaneHook} @{jenkins.javaAgent}</argLine></properties>
-  <repositories><repository><id>repo.jenkins-ci.org</id><url>https://repo.jenkins-ci.org/public/</url></repository></repositories>
-  <pluginRepositories><pluginRepository><id>repo.jenkins-ci.org</id><url>https://repo.jenkins-ci.org/public/</url></pluginRepository></pluginRepositories>
+  <properties>
+    <spotless.check.skip>false</spotless.check.skip>
+    <jenkins.version>2.580.2</jenkins.version>
+    <maven.compiler.release>21</maven.compiler.release>
+    <maven.compiler.testRelease>21</maven.compiler.testRelease>
+    <argLine>-Xms128m -Xmx768m -XX:MaxMetaspaceSize=256m @{jenkins.addOpens} @{jenkins.insaneHook} @{jenkins.javaAgent}</argLine>
+  </properties>
   <dependencyManagement>
     <dependencies>
       <dependency>
@@ -17,11 +30,49 @@
     </dependencies>
   </dependencyManagement>
   <dependencies>
-    <dependency><groupId>org.jenkins-ci.plugins.workflow</groupId><artifactId>workflow-step-api</artifactId><version>724.v538c2362b_dfb_</version></dependency>
-    <dependency><groupId>org.jenkins-ci.plugins.workflow</groupId><artifactId>workflow-job</artifactId><version>1622.vc41c189cb_e5f</version><scope>test</scope></dependency>
-    <dependency><groupId>org.jenkins-ci.plugins.workflow</groupId><artifactId>workflow-cps</artifactId><version>4403.v471713a_cea_19</version><scope>test</scope></dependency>
-    <dependency><groupId>org.jenkins-ci.plugins</groupId><artifactId>credentials</artifactId><version>1514.vb_01eb_014e7d4</version></dependency>
-    <dependency><groupId>org.jenkins-ci.plugins</groupId><artifactId>plain-credentials</artifactId><version>199.v9f8e1f741799</version></dependency>
-    <dependency><groupId>org.jenkins-ci.plugins</groupId><artifactId>trilead-api</artifactId><version>2.284.v1974ea_324382</version></dependency>
+    <dependency>
+      <groupId>org.jenkins-ci.plugins</groupId>
+      <artifactId>credentials</artifactId>
+      <version>1514.vb_01eb_014e7d4</version>
+    </dependency>
+    <dependency>
+      <groupId>org.jenkins-ci.plugins</groupId>
+      <artifactId>plain-credentials</artifactId>
+      <version>199.v9f8e1f741799</version>
+    </dependency>
+    <dependency>
+      <groupId>org.jenkins-ci.plugins</groupId>
+      <artifactId>trilead-api</artifactId>
+      <version>2.284.v1974ea_324382</version>
+    </dependency>
+    <dependency>
+      <groupId>org.jenkins-ci.plugins.workflow</groupId>
+      <artifactId>workflow-step-api</artifactId>
+      <version>724.v538c2362b_dfb_</version>
+    </dependency>
+    <dependency>
+      <groupId>org.jenkins-ci.plugins.workflow</groupId>
+      <artifactId>workflow-cps</artifactId>
+      <version>4403.v471713a_cea_19</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.jenkins-ci.plugins.workflow</groupId>
+      <artifactId>workflow-job</artifactId>
+      <version>1622.vc41c189cb_e5f</version>
+      <scope>test</scope>
+    </dependency>
   </dependencies>
+  <repositories>
+    <repository>
+      <id>repo.jenkins-ci.org</id>
+      <url>https://repo.jenkins-ci.org/public/</url>
+    </repository>
+  </repositories>
+  <pluginRepositories>
+    <pluginRepository>
+      <id>repo.jenkins-ci.org</id>
+      <url>https://repo.jenkins-ci.org/public/</url>
+    </pluginRepository>
+  </pluginRepositories>
 </project>
