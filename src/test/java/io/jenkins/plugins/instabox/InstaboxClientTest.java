@@ -38,7 +38,8 @@ public class InstaboxClientTest {
     @Test public void createUsesDurableIdentityAndDisablesPersonalSecretDelivery() throws Exception {
         RecordingClient transport = new RecordingClient();
         transport.reply(202, "{\"machineId\":\"" + ID + "\",\"id\":\"op_00000000000000000000000000\",\"type\":\"create\"}");
-        InstaboxClient.Machine machine = client(transport).create("fixture-agent", "universal", 4, 8192, 20, 15, "fixture-identity");
+        String creationRequest = InstaboxClient.createRequest("fixture-agent", "universal", 4, 8192, 15, 600);
+        InstaboxClient.Machine machine = client(transport).create("fixture-agent", creationRequest, "fixture-identity");
         assertEquals(ID, machine.id());
         assertEquals("creating", machine.state());
         assertFalse(machine.ready());
@@ -51,11 +52,13 @@ public class InstaboxClientTest {
         assertEquals("universal", body.getString("templateId"));
         assertEquals(4, body.getInt("vcpus"));
         assertEquals(8192, body.getInt("memMiB"));
-        assertEquals(20, body.getInt("persistentDiskGiB"));
+        assertFalse(body.containsKey("persistentDiskGiB"));
+        assertFalse(body.containsKey("autoSuspendAfterSeconds"));
+        assertFalse(body.containsKey("maxRunMinutes"));
         assertFalse(body.getBoolean("vault"));
         assertTrue(body.getJSONArray("secrets").isEmpty());
         assertTrue(body.getJSONArray("envSecrets").isEmpty());
-        assertEquals(1800, body.getInt("deleteAfterSeconds"));
+        assertEquals(2400, body.getInt("deleteAfterSeconds"));
         assertFalse(body.containsKey("diskGiB"));
         assertEquals("op_00000000000000000000000000", machine.creationOperationId());
         for (String state : List.of("queued", "running", "succeeded")) {
@@ -129,11 +132,12 @@ public class InstaboxClientTest {
                 "snapshotId", "sn_00000000000000000000000000", "vcpus", 8, "memoryMiB", 16384, "diskGiB", 200));
         var transport = new RecordingClient();
         transport.reply(202, "{\"machineId\":\"" + ID + "\",\"id\":\"op_00000000000000000000000000\",\"type\":\"create\"}");
-        assertEquals(ID, client(transport).createFromSnapshot("fixture-snapshot", configuration, 60, "fixture-request").id());
+        assertEquals(ID, client(transport).create("fixture-snapshot",
+                InstaboxClient.snapshotCreateRequest("fixture-snapshot", configuration, 60, 600), "fixture-request").id());
         var request = transport.requests.getFirst();
         var body = JSONObject.fromObject(readBody(request));
-        assertEquals(java.util.Set.of("name", "snapshotId", "vcpus", "memMiB", "maxRunMinutes", "deleteAfterSeconds",
-                "autoSuspendAfterSeconds", "vault", "secrets", "envSecrets"), body.keySet());
+        assertEquals(java.util.Set.of("name", "snapshotId", "vcpus", "memMiB", "deleteAfterSeconds",
+                "vault", "secrets", "envSecrets"), body.keySet());
         assertEquals("sn_00000000000000000000000000", body.getString("snapshotId"));
         assertEquals(8, body.getInt("vcpus"));
         assertEquals(16384, body.getInt("memMiB"));
@@ -141,6 +145,24 @@ public class InstaboxClientTest {
         assertTrue(body.getJSONArray("secrets").isEmpty());
         assertTrue(body.getJSONArray("envSecrets").isEmpty());
         assertEquals("fixture-request", request.headers().firstValue("Idempotency-Key").orElseThrow());
+    }
+
+    @Test public void providerDefaultSizeOmitsOptionalFieldsAndKeepsSecretIsolation() throws Exception {
+        var transport = new RecordingClient();
+        transport.reply(202, "{\"machineId\":\"" + ID + "\",\"id\":\"op_00000000000000000000000000\",\"type\":\"create\"}");
+        String request = InstaboxClient.createRequest("fixture-agent", "ci@2026-01-01.1", 0, 0, 15, 600);
+        client(transport).create("fixture-agent", request, "fixture-request");
+        assertEquals(request, readBody(transport.requests.getFirst()));
+        var body = JSONObject.fromObject(request);
+        assertEquals(java.util.Set.of("name", "templateId", "deleteAfterSeconds", "vault", "secrets", "envSecrets"), body.keySet());
+        assertEquals("ci@2026-01-01.1", body.getString("templateId"));
+        assertEquals(2400, body.getInt("deleteAfterSeconds"));
+        assertFalse(body.getBoolean("vault"));
+        assertTrue(body.getJSONArray("secrets").isEmpty());
+        assertTrue(body.getJSONArray("envSecrets").isEmpty());
+        assertThrows(IllegalArgumentException.class,
+                () -> InstaboxClient.createRequest("fixture-agent", "ci", 2, 0, 15, 600));
+        assertEquals(1, transport.requests.size());
     }
 
     @Test public void listingReadsEveryPageBeforeReturningAnOwnedMachine() throws Exception {
@@ -171,6 +193,11 @@ public class InstaboxClientTest {
         mismatch.reply(200, machine(ID, "another-owner"));
         assertThrows(IOException.class, () -> client(mismatch).deleteOwned(ID, "fixture-agent"));
         assertEquals(1, mismatch.requests.size());
+
+        RecordingClient creating = new RecordingClient();
+        creating.reply(200, machine(ID, "fixture-agent").replace("running", "creating").replace("true", "false"));
+        assertThrows(IOException.class, () -> client(creating).deleteOwned(ID, "fixture-agent"));
+        assertEquals(1, creating.requests.size());
 
         RecordingClient owned = new RecordingClient();
         owned.reply(200, machine(ID, "fixture-agent"));
@@ -266,12 +293,19 @@ public class InstaboxClientTest {
         assertEquals(60, body.getInt("timeoutSeconds"));
         for (String failed : List.of(successful.replace("\"exitCode\":0", "\"exitCode\":1"),
                 successful.replace("\"timedOut\":false", "\"timedOut\":true"),
-                successful.replace("\"truncated\":false", "\"truncated\":true"), "{}")) {
+                successful.replace("\"truncated\":false", "\"truncated\":true"))) {
             RecordingClient rejected = new RecordingClient();
             rejected.reply(200, failed);
-            IOException error = assertThrows(IOException.class, () -> client(rejected).execute(ID, "java -version", 60));
+            IOException error = assertThrows(InstaboxClient.PreparationFailedException.class,
+                    () -> client(rejected).execute(ID, "java -version", 60));
             assertFalse(error.toString().contains("private output"));
+            assertEquals(1, rejected.requests.size());
         }
+        RecordingClient malformed = new RecordingClient();
+        malformed.reply(200, "{}");
+        IOException invalid = assertThrows(IOException.class, () -> client(malformed).execute(ID, "java -version", 60));
+        assertFalse(invalid instanceof InstaboxClient.PreparationFailedException);
+        assertEquals(1, malformed.requests.size());
     }
 
     @Test public void invalidOriginsAndIdentifiersDoNotSendRequests() {

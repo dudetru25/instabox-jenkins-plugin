@@ -9,92 +9,151 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import jenkins.model.Jenkins;
 import org.kohsuke.stapler.DataBoundConstructor;
-import org.kohsuke.stapler.DataBoundSetter;
 
-/** A bounded cloud whose agents each execute one build. */
+/** Profiles share one bounded cloud and use native Jenkins label scheduling. */
 public final class InstaboxCloud extends Cloud {
     private final String endpoint;
     private final String credentialsId;
-    private final String label;
-    private final String template;
-    private final String remoteFs;
-    private final String initializationCommand;
     private final int maxAgents;
-    private final int vcpus;
-    private final int memoryMiB;
-    private final int diskGiB;
-    private final int maxRunMinutes;
-    private int resizeDiskGiB;
-    private transient Map<String, Long> pending;
+    private List<InstaboxProfile> profiles;
+    // Retained for legacy XML migration and operator compatibility.
+    @Deprecated private String label;
+    @Deprecated private String template;
+    @Deprecated private String remoteFs;
+    @Deprecated private String initializationCommand;
+    @Deprecated private int vcpus;
+    @Deprecated private int memoryMiB;
+    @Deprecated private int diskGiB;
+    @Deprecated private int maxRunMinutes;
+    @Deprecated private int resizeDiskGiB;
+    private transient Map<String, Pending> pending;
+    private transient Map<String, Failure> failures;
+    private record Pending(String profile, long createdAt) {}
+    private record Failure(long retryAt, boolean requiresReconfiguration, String reason) {}
 
     @DataBoundConstructor
+    public InstaboxCloud(String name, String endpoint, String credentialsId, int maxAgents,
+            List<InstaboxProfile> profiles) {
+        super(InstaboxValidation.required(name, "name"));
+        this.endpoint = InstaboxValidation.validateEndpoint(endpoint);
+        this.credentialsId = InstaboxValidation.required(credentialsId, "credential reference");
+        this.maxAgents = InstaboxValidation.range(maxAgents, 1, 20, "agent limit");
+        this.profiles = validateProfiles(profiles);
+        if (hasLegacyProfile()) diskGiB = 20;
+    }
+
+    /** Compatibility for site operators which still manage the original single-profile cloud. */
+    @Deprecated
     public InstaboxCloud(String name, String endpoint, String credentialsId, String label, String template,
             String remoteFs, String initializationCommand, int maxAgents, int vcpus, int memoryMiB,
             int diskGiB, int maxRunMinutes) {
-        super(required(name, "name"));
-        this.endpoint = required(endpoint, "API endpoint");
-        InstaboxClient.validateEndpoint(this.endpoint);
-        this.credentialsId = required(credentialsId, "credential reference");
-        this.label = required(label, "label");
-        if (!label.matches("[A-Za-z0-9_.-]+")) throw new IllegalArgumentException("Use one label atom");
-        this.template = required(template, "template");
-        InstaboxClient.requireTemplate(this.template);
-        this.remoteFs = required(remoteFs, "remote directory");
-        if (!remoteFs.matches("/data/[A-Za-z0-9_./-]+") || remoteFs.contains("..") || remoteFs.equals("/")) {
-            throw new IllegalArgumentException("Use an absolute dedicated remote directory");
-        }
-        this.initializationCommand = required(initializationCommand, "initialization command");
-        this.maxAgents = range(maxAgents, 1, 20, "agent limit");
-        this.vcpus = range(vcpus, 1, 32, "CPU count");
-        this.memoryMiB = range(memoryMiB, 1024, 65536, "memory");
-        this.diskGiB = range(diskGiB, 1, 1024, "disk");
-        this.maxRunMinutes = range(maxRunMinutes, 5, 120, "runtime limit");
+        this(name, endpoint, credentialsId, maxAgents, List.of(migrateLegacyProfile(label, template, remoteFs,
+                initializationCommand, vcpus, memoryMiB, diskGiB, maxRunMinutes)));
+        this.diskGiB = diskGiB;
     }
 
-    private static String required(String value, String name) {
-        if (value == null || value.isBlank()) throw new IllegalArgumentException("Missing " + name);
-        return value.trim();
+    private static InstaboxProfile migrateLegacyProfile(String label, String template, String remoteFs,
+            String initializationCommand, int vcpus, int memoryMiB, int diskGiB, int maxRunMinutes) {
+        if (diskGiB != 20) {
+            throw new IllegalArgumentException("Legacy creation disk must match the included 20 GiB disk; use resizeDiskGiB for growth");
+        }
+        InstaboxValidation.range(vcpus, 1, 32, "legacy CPU count");
+        InstaboxValidation.range(memoryMiB, 1024, 65536, "legacy memory");
+        String directory = InstaboxValidation.legacyPath(remoteFs);
+        return new InstaboxProfile("legacy", label, template, vcpus, memoryMiB, directory,
+                directory + "/tmp", "java", initializationCommand, 0, maxRunMinutes, 10, 300);
     }
-    private static int range(int value, int min, int max, String name) {
-        if (value < min || value > max) throw new IllegalArgumentException("Invalid " + name);
-        return value;
+
+    private Object readResolve() {
+        if (profiles == null) {
+            profiles = List.of(migrateLegacyProfile(label, template, remoteFs, initializationCommand,
+                    vcpus, memoryMiB, diskGiB, maxRunMinutes));
+            profiles.getFirst().setResizeDiskGiB(resizeDiskGiB);
+        }
+        InstaboxValidation.validateEndpoint(endpoint);
+        InstaboxValidation.required(credentialsId, "credential reference");
+        InstaboxValidation.range(maxAgents, 1, 20, "agent limit");
+        profiles = validateProfiles(profiles);
+        if (hasLegacyProfile() && diskGiB == 0) diskGiB = 20;
+        label = template = remoteFs = initializationCommand = null;
+        vcpus = memoryMiB = maxRunMinutes = resizeDiskGiB = 0;
+        return this;
     }
+
+    private static List<InstaboxProfile> validateProfiles(List<InstaboxProfile> values) {
+        if (values == null || values.isEmpty()) throw new IllegalArgumentException("At least one profile is required");
+        var names = new HashSet<String>();
+        var counts = new HashMap<String, Integer>();
+        for (var profile : values) {
+            if (profile == null || !names.add(profile.getName())) throw new IllegalArgumentException("Duplicate or missing profile");
+            profile.labelAtoms().forEach(atom -> counts.merge(atom, 1, Integer::sum));
+        }
+        for (var profile : values) {
+            if (profile.labelAtoms().stream().noneMatch(atom -> counts.get(atom) == 1)) {
+                throw new IllegalArgumentException("Each profile requires a unique label atom");
+            }
+        }
+        return List.copyOf(values);
+    }
+
     public String getEndpoint() { return endpoint; }
     public String getCredentialsId() { return credentialsId; }
-    public String getLabel() { return label; }
-    public String getTemplate() { return template; }
-    public String getRemoteFs() { return remoteFs; }
-    public String getInitializationCommand() { return initializationCommand; }
     public int getMaxAgents() { return maxAgents; }
-    public int getVcpus() { return vcpus; }
-    public int getMemoryMiB() { return memoryMiB; }
-    public int getDiskGiB() { return diskGiB; }
-    public int getResizeDiskGiB() { return resizeDiskGiB; }
-    @DataBoundSetter public void setResizeDiskGiB(int value) {
-        resizeDiskGiB = value == 0 ? 0 : range(value, diskGiB + 1, 1024, "resized disk");
-    }
-    public int getMaxRunMinutes() { return maxRunMinutes; }
+    public List<InstaboxProfile> getProfiles() { return profiles; }
 
-    @Override public boolean canProvision(Label requested) {
-        return requested != null && requested.matches(Label.parse(label));
+    private boolean hasLegacyProfile() {
+        InstaboxProfile profile = profiles.getFirst();
+        return profiles.size() == 1 && "legacy".equals(profile.getName())
+                && profile.getVcpus() > 0 && profile.getMaxAgents() == 0
+                && "java".equals(profile.getJavaExecutable())
+                && profile.getTempDirectory().equals(profile.getRemoteFs() + "/tmp")
+                && profile.getProvisioningTimeoutMinutes() == 10 && profile.getBootstrapTimeoutSeconds() == 300;
     }
+
+    private InstaboxProfile legacyProfile() {
+        if (!hasLegacyProfile() || diskGiB != 20) {
+            throw new IllegalStateException("Flat cloud access requires an unchanged legacy profile; use getProfiles()");
+        }
+        return profiles.getFirst();
+    }
+
+    @Deprecated public String getLabel() { return legacyProfile().getLabels(); }
+    @Deprecated public String getTemplate() { return legacyProfile().getTemplate(); }
+    @Deprecated public String getRemoteFs() { return legacyProfile().getRemoteFs(); }
+    @Deprecated public String getInitializationCommand() { return legacyProfile().getInitializationCommand(); }
+    @Deprecated public int getVcpus() { return legacyProfile().getVcpus(); }
+    @Deprecated public int getMemoryMiB() { return legacyProfile().getMemoryMiB(); }
+    @Deprecated public int getDiskGiB() { legacyProfile(); return diskGiB; }
+    @Deprecated public int getResizeDiskGiB() { return legacyProfile().getResizeDiskGiB(); }
+    @Deprecated public void setResizeDiskGiB(int value) { legacyProfile().setResizeDiskGiB(value); }
+    @Deprecated public int getMaxRunMinutes() { return legacyProfile().getMaxRunMinutes(); }
+
+    private InstaboxProfile selectProfile(Label requested) {
+        return profiles.stream().filter(profile -> profile.matches(requested)).findFirst().orElse(null);
+    }
+
+    @Override public boolean canProvision(Label requested) { return selectProfile(requested) != null; }
 
     @Override public synchronized Collection<NodeProvisioner.PlannedNode> provision(Label requested, int excessWorkload) {
-        if (!canProvision(requested) || excessWorkload <= 0) return List.of();
-        Jenkins jenkins = Jenkins.get();
-        int count = Math.min(excessWorkload, availableCapacity(jenkins));
+        InstaboxProfile profile = selectProfile(requested);
+        if (profile == null || excessWorkload <= 0) return List.of();
+        if (profileUnavailable(profile)) return List.of();
+        long now = System.currentTimeMillis();
+        int slots = availableCapacity(Jenkins.get(), profile);
+        int count = Math.min(excessWorkload, Math.max(0, slots));
         List<NodeProvisioner.PlannedNode> result = new ArrayList<>();
         for (int index = 0; index < count; index++) {
             String nodeName = "instabox-" + UUID.randomUUID();
             try {
-                InstaboxAgent agent = new InstaboxAgent(nodeName, this);
-                pending.put(nodeName, System.currentTimeMillis());
+                InstaboxAgent agent = new InstaboxAgent(nodeName, this, profile);
+                pending.put(nodeName, new Pending(profile.getName(), now));
                 result.add(new NodeProvisioner.PlannedNode(nodeName, CompletableFuture.completedFuture(agent), 1));
             } catch (IOException | Descriptor.FormException error) {
                 throw new IllegalStateException("Cannot prepare InstaBox node", error);
@@ -123,8 +182,10 @@ public final class InstaboxCloud extends Cloud {
             return nodeName;
         }
         validateConfiguration(machine);
-        if (availableCapacity(jenkins) == 0) throw new CapacityUnavailableException();
-        jenkins.addNode(new InstaboxAgent(nodeName, this, requestId, machine));
+        InstaboxProfile profile = configuredProfile();
+        if (profileUnavailable(profile)) throw new IOException("Configured profile is blocked; check cloud diagnostics");
+        if (availableCapacity(jenkins, profile) == 0) throw new CapacityUnavailableException();
+        jenkins.addNode(new InstaboxAgent(nodeName, this, profile, requestId, machine));
         return nodeName;
     }
 
@@ -133,10 +194,18 @@ public final class InstaboxCloud extends Cloud {
                 .getBytes(java.nio.charset.StandardCharsets.UTF_8));
     }
 
+    private InstaboxProfile configuredProfile() {
+        if (profiles.size() != 1 || profiles.getFirst().getVcpus() == 0) {
+            throw new IllegalArgumentException("Per-request configuration requires one profile with explicit CPU and memory ceilings");
+        }
+        return profiles.getFirst();
+    }
+
     void validateConfiguration(InstaboxMachineConfiguration machine) {
-        if (machine.getVcpus() > vcpus || machine.getMemoryMiB() > memoryMiB
-                || machine.getDiskGiB() > Math.max(diskGiB, resizeDiskGiB)) {
-            throw new IllegalArgumentException("Machine configuration exceeds the cloud CPU, memory or storage ceiling");
+        InstaboxProfile profile = configuredProfile();
+        if (machine.getVcpus() > profile.getVcpus() || machine.getMemoryMiB() > profile.getMemoryMiB()
+                || machine.getDiskGiB() > Math.max(20, profile.getResizeDiskGiB())) {
+            throw new IllegalArgumentException("Machine configuration exceeds the profile CPU, memory or storage ceiling");
         }
     }
 
@@ -144,14 +213,59 @@ public final class InstaboxCloud extends Cloud {
         CapacityUnavailableException() { super("Cloud agent limit reached; defer the unallocated request"); }
     }
 
-    private int availableCapacity(Jenkins jenkins) {
+    private boolean profileUnavailable(InstaboxProfile profile) {
+        Failure failure = failures == null ? null : failures.get(profile.getName());
+        return failure != null && (failure.requiresReconfiguration() || System.currentTimeMillis() < failure.retryAt());
+    }
+
+    private int availableCapacity(Jenkins jenkins, InstaboxProfile profile) {
         if (pending == null) pending = new HashMap<>();
         long now = System.currentTimeMillis();
-        // Pending futures have made no provider mutation. Persisted nodes own all external work.
-        pending.entrySet().removeIf(entry -> jenkins.getNode(entry.getKey()) != null || now - entry.getValue() > 300_000);
-        long active = jenkins.getNodes().stream().filter(node -> node instanceof InstaboxAgent agent
-                && name.equals(agent.getCloudName())).count();
-        return Math.max(0, maxAgents - (int) active - pending.size());
+        pending.entrySet().removeIf(entry -> jenkins.getNode(entry.getKey()) != null
+                || now - entry.getValue().createdAt() > 300_000);
+        List<InstaboxAgent> active = jenkins.getNodes().stream()
+                .filter(node -> node instanceof InstaboxAgent agent && name.equals(agent.getCloudName()))
+                .map(node -> (InstaboxAgent) node).toList();
+        int slots = maxAgents - active.size() - pending.size();
+        if (profile.getMaxAgents() > 0) {
+            long used = active.stream().filter(agent -> profile.getName().equals(agent.getProfileName())).count()
+                    + pending.values().stream().filter(value -> profile.getName().equals(value.profile())).count();
+            slots = Math.min(slots, profile.getMaxAgents() - (int) used);
+        }
+        return Math.max(0, slots);
+    }
+
+    synchronized void recordFailure(String profile, InstaboxClient.ApiException error) {
+        recordLaunchFailure(profile, "HTTP " + error.statusCode());
+    }
+
+    synchronized void recordLaunchFailure(String profile, String reason) {
+        if (failures == null) failures = new HashMap<>();
+        Failure previous = failures.get(profile);
+        if (previous != null && previous.requiresReconfiguration()) return;
+        failures.put(profile, new Failure(System.currentTimeMillis() + 60_000, false,
+                "Profile " + profile + ": " + reason + "; retry delayed for one minute"));
+    }
+
+    synchronized void recordConfigurationFailure(InstaboxAgent agent, String stage) {
+        InstaboxProfile profile = profiles.stream().filter(value -> value.getName().equals(agent.getProfileName()))
+                .findFirst().orElse(null);
+        // An old launch must not block a profile whose settings have already been corrected.
+        if (profile == null || !agent.matchesLaunchSettings(profile)) return;
+        if (failures == null) failures = new HashMap<>();
+        failures.put(profile.getName(), new Failure(0, true, "Profile " + profile.getName() + ": " + stage
+                + " failed; automatic provisioning stopped. Save the cloud configuration to retry"));
+    }
+
+    public synchronized String getProvisioningProblem() {
+        return failures == null ? "" : String.join(". ", failures.values().stream().map(Failure::reason).toList());
+    }
+
+    synchronized void clearFailure(String profile) {
+        if (failures != null) {
+            Failure previous = failures.get(profile);
+            if (previous != null && !previous.requiresReconfiguration()) failures.remove(profile);
+        }
     }
 
     @Extension public static final class DescriptorImpl extends Descriptor<Cloud> {

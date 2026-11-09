@@ -21,13 +21,13 @@ public final class InstaboxRetention extends RetentionStrategy<SlaveComputer> im
 
     @Override public long check(SlaveComputer computer) {
         if (!(computer.getNode() instanceof InstaboxAgent agent)) return 1;
-        long age = System.currentTimeMillis() - agent.getCreatedAt();
-        if (agent.isRetiring() || age >= agent.getMaxRunMinutes() * 60_000L
+        if (agent.isRetiring() || agent.runtimeExpired(System.currentTimeMillis())
                 || (computer.isIdle() && computer.isOnline()
                 && computer.getIdleStartMilliseconds() < System.currentTimeMillis() - 60_000)
-                || (computer.isOffline() && !computer.isConnecting() && !agent.isUsed() && age > 600_000)) {
+                || (computer.isOffline() && !computer.isConnecting() && !agent.isUsed()
+                && System.currentTimeMillis() >= agent.provisioningDeadline())) {
             retire(computer, agent);
-        } else if (computer.isOffline() && !computer.isConnecting() ) {
+        } else if (computer.isOffline() && !computer.isConnecting() && (agent.isUsed() || agent.canRetryLaunch())) {
             computer.connect(false);
         }
         return 1;

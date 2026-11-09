@@ -1,40 +1,84 @@
-# InstaBox Jenkins Plugin
+# InstaBox for Jenkins
 
-A Jenkins cloud plugin project for disposable build agents on [InstaBox](https://instabox.sh/).
+Run Jenkins builds on disposable [InstaBox](https://instabox.sh/) machines.
+The plugin creates an agent when a matching build is queued, connects it to
+Jenkins, and deletes the owned machine after use. It can supply all build agents
+or work alongside existing agents.
 
-The intended integration uses Jenkins's queue and agent lifecycle, with the InstaBox API handling machine creation and deletion.
-Jenkins remains responsible for build execution, logs, artifacts, and results.
+```mermaid
+flowchart LR
+  Repo[Repository Jenkinsfile] --> Queue
+  subgraph Controller[Jenkins controller]
+    Queue[Jenkins queue] --> Provision
+    subgraph Plugin[InstaBox plugin]
+      Profiles[Admin profiles] --> Provision[Select profile and check limits]
+      Provision --> Launch[Create and connect agent]
+      Cleanup[Reconcile and delete owned machine]
+    end
+  end
+  Launch --> API[InstaBox API]
+  API --> Box[Disposable machine with one Jenkins executor]
+  Queue -->|Assign matching build| Box
+  Box --> Results[Jenkins logs and artifacts]
+  Box -->|Complete, cancel, or expire| Cleanup
+  Cleanup --> API
+```
 
-## Scope
+## Install and configure
 
-- Provision agents when configured build capacity is occupied.
-- Preserve provisioning identity across retries and controller restarts.
-- Delete owned machines after completion, cancellation, or failed startup.
-- Configure credentials, capacity, and machine templates through Jenkins.
+Requires **Jenkins 2.580.2 or newer** and **Java 21 or newer** on the controller and agents.
 
-The plugin provisions one executor per disposable machine for its configured label.
-Each node persists its provisioning identity before creation. It saves the returned
-machine and operation IDs, then waits for creation to finish before preparing the agent.
-Repeated launches reconcile the same operation and reuse the provider idempotency key. The machine is deleted after
-its first build, an idle interval, startup failure, or its configured runtime limit.
-Cleanup errors retain the Jenkins node and retry; they do not silently discard ownership.
-A rejected first create request can release its node. A rejected retry after an
-uncertain response retains the original ownership record, including after a
-controller restart. Cleanup must reconcile that original request before removal.
+1. Download `instabox.hpi` from a packaged build or [release](https://github.com/dudetru25/instabox-jenkins-plugin/releases).
+2. Upload it under **Manage Jenkins → Plugins → Advanced settings**.
+3. Store your InstaBox API key as a Jenkins **Secret text** credential.
+4. Add an **InstaBox** cloud under **Manage Jenkins → Clouds**.
+5. Set the HTTPS API origin, credential ID, total agent limit, and machine profiles.
 
-Configure an HTTPS API origin, a Jenkins secret-text credential ID, one label,
-a versioned template, machine limits, and an agent directory under `/data`.
-The initialization command must prepare Java 21 or newer. It runs as the provider's
-machine user and must not contain credentials. The SSH gateway host key is checked
-against the fingerprint returned by the authenticated API. The API also selects
-the gateway hostname; it can differ from the API origin. Agent JVM and build
-temporary files use the dedicated agent directory on `/data`, preserving Jenkins
-disk monitoring when the provider supplies a small `/tmp` filesystem.
+Each profile defines:
 
-An optional resized disk size grows the owned machine's `/data` disk after startup,
-before initialization and agent connection. Set it to zero to retain the creation
-size. A nonzero value must exceed the creation size. Provisioning fails if the
-provider rejects the resize or does not report the requested size within five minutes.
+| Setting | Purpose |
+| --- | --- |
+| Name and labels | Select the build lane. Include at least one label unique within the cloud. |
+| Template | Provider template ID, optionally pinned as `id@version`. |
+| vCPUs and memory | Use an allowed pair, such as 2 and 4096 MiB, or 0 and 0 for provider defaults. |
+| Disk growth | Optional size above the included 20 GiB disk, applied before initialization. Zero keeps the included disk. |
+| Agent and temporary directories | Dedicated absolute POSIX paths on writable storage. |
+| Java and initialization command | Prepare Java 21 or newer and select its executable. Keep credentials out of initialization. |
+| Timeouts and limits | Bound provisioning, bootstrap, runtime, and optional per-profile capacity. |
+
+InstaBox determines which templates, sizes, and disk operations your workspace can use.
+Profiles match in configured order. The first match owns the request. A full or
+blocked profile leaves the build queued. Pending and existing agents count toward
+the cloud limit. Separate clouds have separate limits.
+
+## Select agents from a repository
+
+Use normal Jenkins labels in your Jenkinsfile. The labels below are administrator-defined conventions.
+
+```groovy
+pipeline {
+    agent none
+    stages {
+        stage('Build') {
+            agent { label 'linux-build && instabox' }
+            steps {
+                checkout scm
+                sh './ci/build.sh'
+            }
+        }
+    }
+}
+```
+
+Create separate profiles for Linux compilation and Android device testing.
+Transfer outputs between stages with `stash` or archived artifacts. Each allocation
+gets a fresh machine. Mac and iOS builds require a provider template and compatible
+agent APIs. They are not verified by this plugin's Linux build checks.
+
+For optional homelab overflow, request `linux-build && (homelab || instabox)`.
+Use `linux-build && instabox` for InstaBox only. Jenkins controls scheduling.
+Labels select eligible agents. They do not enforce access permissions, provider
+priority, or shared CPU and memory budgets.
 
 ## Per-request machine configuration
 
@@ -69,8 +113,10 @@ provider credentials from repo workflows. Plugin installation alone does not
 upgrade an existing action or ingress contract. Legacy requests retain their
 configured-label path.
 
-The cloud's CPU, memory and larger configured disk size bound new requests.
-For example, a cloud with a 200 GiB resize ceiling permits 100 and 200 GiB
+Per-request admission requires a cloud with exactly one profile and explicit CPU
+and memory values. That profile supplies launch settings and the CPU, memory and
+disk ceilings. Multiple profiles or provider-default sizing are rejected.
+For example, a profile with a 200 GiB resize ceiling permits 100 and 200 GiB
 requests. The provider still validates allowed CPU/memory pairs and plan limits.
 Cloud endpoint, credentials, directories, initialization and runtime limits remain
 administrator settings. Requests cannot override them.
@@ -93,34 +139,21 @@ restart with the same build identity. Cancellation and build completion retire
 only that build's owned allocation, including a node that never received a task.
 A copied action cannot authorize another build or a different source revision.
 
-Provider credentials stay on the controller. Machines receive no personal vault or
-provider secret injection. Machine creation and API operations use bounded deadlines.
-The API must remain reachable for cleanup; provider expiry supplies a further bound.
+## Lifecycle and builds
 
-Build and test with `bash ci/check.sh` on an admitted CI worker. The output is
-`target/instabox.hpi`. The Maven checks accept a tracked-source archive and do not
-require Git credentials or a `.git` directory on the build agent. The Jenkinsfile uses the administrator-selected
-`INSTABOX_PLUGIN_CI_LIBRARY` integration to enter the site's existing admission route.
-Install the HPI through Jenkins's plugin manager, then configure the cloud under Clouds.
+API credentials stay on the controller. The plugin checks the SSH gateway host key
+and saves each machine's identity before creation. Retries and controller restarts
+retain ownership. Failed cleanup keeps the node for reconciliation. Provider expiry
+adds a bound if the controller is lost. Active Pipeline resumption on used agents
+is not supported.
 
-This initial implementation requires Jenkins 2.580.2 and Java 21. It does not migrate
-existing agents or choose a local-versus-cloud build policy for other projects.
+The [package workflow](.github/workflows/package.yml) submits builds to a standard
+Jenkins job. Jenkins builds and checks the HPI. No homelab service is required.
+The workflow collects successful packages as downloadable artifacts. A manual run
+can also create a prerelease with the HPI and checksum. Configure the bindings in
+[CONTRIBUTING.md](CONTRIBUTING.md) before enabling this route. Sites can opt into
+their existing admission service through a separate configuration flag.
 
-## Integration boundary
-
-The plugin owns provider credentials, machine identity, creation, disk growth,
-agent connection, retention, and owned-machine deletion through Jenkins lifecycle APIs.
-Site integrations request configured labels through Jenkins. They must not create
-or delete the same machines through a separate orchestration path.
-
-Shared CI owns request admission, duplicate build prevention, local resource
-reservations, project recipes, runtime installation, artifact collection, workspace
-cleanup, and trusted commit reporting. These controls apply across worker providers.
-Deleting an agent does not prove that application resources or external workloads
-have completed cleanup. Keep that proof with the owning CI or deployment integration.
-
-## Development
-
-Read [CONTRIBUTING.md](CONTRIBUTING.md) before making changes.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for build commands, migration, and failure handling.
 This is an independent project, not an official Jenkins or InstaBox product.
 No open-source license has been selected. Select a license before public release.

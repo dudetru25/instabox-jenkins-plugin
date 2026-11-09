@@ -1,15 +1,11 @@
 <?jelly escape-by-default="true"?>
 <j:jelly xmlns:j="jelly:core" xmlns:f="lib/form">
+  <f:entry title="Name" field="name"><f:textbox/></f:entry>
   <f:entry title="API endpoint" field="endpoint"><f:textbox/></f:entry>
   <f:entry title="API credential ID" field="credentialsId"><f:textbox/></f:entry>
-  <f:entry title="Label" field="label"><f:textbox/></f:entry>
-  <f:entry title="Template" field="template"><f:textbox/></f:entry>
-  <f:entry title="Remote directory" field="remoteFs"><f:textbox/></f:entry>
-  <f:entry title="Initialization command" field="initializationCommand"><f:textbox/></f:entry>
   <f:entry title="Agent limit" field="maxAgents"><f:textbox/></f:entry>
-  <f:entry title="vCPUs" field="vcpus"><f:textbox/></f:entry>
-  <f:entry title="Memory MiB" field="memoryMiB"><f:textbox/></f:entry>
-  <f:entry title="Disk GiB" field="diskGiB"><f:textbox/></f:entry>
-  <f:entry title="Resized disk GiB" field="resizeDiskGiB"><f:textbox/></f:entry>
-  <f:entry title="Runtime minutes" field="maxRunMinutes"><f:textbox/></f:entry>
+  <j:if test="${instance.provisioningProblem != ''}">
+    <f:description>${instance.provisioningProblem}</f:description>
+  </j:if>
+  <f:entry title="Profiles" field="profiles"><f:repeatableProperty field="profiles"/></f:entry>
 </j:jelly>

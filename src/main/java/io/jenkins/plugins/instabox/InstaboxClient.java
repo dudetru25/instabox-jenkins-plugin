@@ -38,7 +38,7 @@ public final class InstaboxClient {
     }
 
     InstaboxClient(String endpoint, String apiKey, HttpClient http) {
-        URI uri = validateEndpoint(endpoint);
+        URI uri = URI.create(InstaboxValidation.validateEndpoint(endpoint));
         if (apiKey == null || apiKey.isBlank() || apiKey.indexOf('\r') >= 0 || apiKey.indexOf('\n') >= 0) {
             throw new IllegalArgumentException("An API credential is required");
         }
@@ -48,24 +48,6 @@ public final class InstaboxClient {
         this.endpoint = uri.resolve("/");
         this.apiKey = apiKey;
         this.http = http;
-    }
-
-    static URI validateEndpoint(String endpoint) {
-        if (endpoint == null) throw new IllegalArgumentException("An API endpoint is required");
-        URI uri = URI.create(endpoint);
-        if (!"https".equals(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null
-                || uri.getRawQuery() != null || uri.getRawFragment() != null
-                || uri.getPort() == 0 || uri.getPort() > 65535
-                || !(uri.getPath().isEmpty() || "/".equals(uri.getPath()))) {
-            throw new IllegalArgumentException("InstaBox endpoint must be an HTTPS origin");
-        }
-        return uri;
-    }
-
-    static void requireTemplate(String template) {
-        if (template == null || !template.matches("[a-z0-9][a-z0-9.@_-]{0,127}")) {
-            throw new IllegalArgumentException("Invalid machine template reference");
-        }
     }
 
     public record Machine(String id, String name, String state, boolean ready, String creationOperationId) {
@@ -85,47 +67,73 @@ public final class InstaboxClient {
         public int statusCode() { return statusCode; }
     }
 
-    public Machine create(String name, String template, int vcpus, int memoryMiB, int diskGiB,
-            int maxRunMinutes, String idempotencyKey) throws IOException, InterruptedException {
+    static String createRequest(String name, String template, int vcpus, int memoryMiB,
+            int maxRunMinutes, int provisioningSeconds) {
         requireName(name);
-        requireTemplate(template);
-        if (vcpus < 1 || vcpus > 32 || memoryMiB < 1024 || memoryMiB > 65536 || diskGiB < 1 || diskGiB > 1024) {
-            throw new IllegalArgumentException("Invalid machine configuration");
+        InstaboxValidation.validateTemplate(template);
+        InstaboxValidation.validateSize(vcpus, memoryMiB);
+        InstaboxValidation.range(maxRunMinutes, 5, 120, "runtime limit");
+        InstaboxValidation.range(provisioningSeconds, 1, 3600, "provisioning timeout");
+        JSONObject body = new JSONObject();
+        body.put("name", name);
+        body.put("templateId", template);
+        if (vcpus != 0) {
+            body.put("vcpus", vcpus);
+            body.put("memMiB", memoryMiB);
         }
+        // Jenkins bounds execution; expiry also covers controller loss. Provider pause settings remain plan defaults.
+        body.put("deleteAfterSeconds", maxRunMinutes * 60 + provisioningSeconds + 900);
+        body.put("vault", false);
+        body.put("secrets", new JSONArray());
+        body.put("envSecrets", new JSONArray());
+        return body.toString();
+    }
+
+    static String snapshotCreateRequest(String name, InstaboxMachineConfiguration configuration,
+            int maxRunMinutes, int provisioningSeconds) {
+        requireName(name);
+        InstaboxValidation.range(maxRunMinutes, 5, 120, "runtime limit");
+        InstaboxValidation.range(provisioningSeconds, 1, 3600, "provisioning timeout");
+        JSONObject body = new JSONObject();
+        body.put("name", name);
+        body.put("snapshotId", configuration.getSnapshotId());
+        body.put("vcpus", configuration.getVcpus());
+        body.put("memMiB", configuration.getMemoryMiB());
+        body.put("deleteAfterSeconds", maxRunMinutes * 60 + provisioningSeconds + 900);
+        body.put("vault", false);
+        body.put("secrets", new JSONArray());
+        body.put("envSecrets", new JSONArray());
+        return body.toString();
+    }
+
+    static String legacyCreateRequest(String name, String template, int vcpus, int memoryMiB,
+            int diskGiB, int maxRunMinutes) {
         JSONObject body = new JSONObject();
         body.put("name", name);
         body.put("templateId", template);
         body.put("vcpus", vcpus);
         body.put("memMiB", memoryMiB);
         body.put("persistentDiskGiB", diskGiB);
-        return create(name, body, maxRunMinutes, idempotencyKey);
-    }
-
-    Machine createFromSnapshot(String name, InstaboxMachineConfiguration configuration, int maxRunMinutes,
-            String idempotencyKey) throws IOException, InterruptedException {
-        requireName(name);
-        JSONObject body = new JSONObject();
-        body.put("name", name);
-        body.put("snapshotId", configuration.getSnapshotId());
-        body.put("vcpus", configuration.getVcpus());
-        body.put("memMiB", configuration.getMemoryMiB());
-        // Snapshot creation inherits its included disk. Growth is a separate owned operation.
-        return create(name, body, maxRunMinutes, idempotencyKey);
-    }
-
-    private Machine create(String name, JSONObject body, int maxRunMinutes, String idempotencyKey)
-            throws IOException, InterruptedException {
-        if (maxRunMinutes < 1 || maxRunMinutes > 120 || idempotencyKey == null
-                || !idempotencyKey.matches("[A-Za-z0-9_-]{1,128}")) {
-            throw new IllegalArgumentException("Invalid runtime limit or provisioning identity");
-        }
         body.put("maxRunMinutes", maxRunMinutes);
         body.put("deleteAfterSeconds", Math.min(86400, maxRunMinutes * 60 + 900));
         body.put("autoSuspendAfterSeconds", 300);
         body.put("vault", false);
         body.put("secrets", new JSONArray());
         body.put("envSecrets", new JSONArray());
-        JSONObject result = json(call("POST", "/v1/machines", body.toString().getBytes(StandardCharsets.UTF_8),
+        return body.toString();
+    }
+
+    Machine create(String name, String requestBody, String idempotencyKey) throws IOException, InterruptedException {
+        requireName(name);
+        if (requestBody == null || requestBody.isBlank()) throw new IOException("Persisted creation request unavailable");
+        if (!name.equals(string(json(requestBody.getBytes(StandardCharsets.UTF_8)), "name"))) {
+            throw new IOException("Persisted creation request ownership mismatch");
+        }
+        if (idempotencyKey == null || !idempotencyKey.matches("[A-Za-z0-9_-]{1,128}")) {
+            throw new IllegalArgumentException("Invalid provisioning identity");
+        }
+        // Replay exactly the persisted bytes. Never rebuild an in-flight request after an upgrade.
+        JSONObject result = json(call("POST", "/v1/machines", requestBody.getBytes(StandardCharsets.UTF_8),
                 "application/json", idempotencyKey, null, 45, Set.of(202)));
         if (!"create".equals(string(result, "type"))) throw invalid();
         String id = string(result, "machineId");
@@ -136,10 +144,15 @@ public final class InstaboxClient {
     }
 
     public void awaitCreation(String operationId, String machineId) throws IOException, InterruptedException {
+        awaitCreation(operationId, machineId, System.currentTimeMillis() + 480_000);
+    }
+
+    void awaitCreation(String operationId, String machineId, long deadline) throws IOException, InterruptedException {
         requireId(operationId, "op_");
         requireId(machineId, "m_");
-        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MINUTES.toNanos(8);
-        while (System.nanoTime() < deadline) {
+        long remainingMillis = Math.max(0, deadline - System.currentTimeMillis());
+        long monotonicDeadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(remainingMillis);
+        while (System.nanoTime() < monotonicDeadline) {
             JSONObject operation = json(call("GET", "/v1/operations/" + operationId + "?wait=25s",
                     null, null, null, null, 40, Set.of(200)));
             if (!operationId.equals(string(operation, "id")) || !machineId.equals(string(operation, "machineId"))
@@ -160,25 +173,18 @@ public final class InstaboxClient {
     public void resizeDisk(String id, int sizeGiB) throws IOException, InterruptedException {
         requireId(id, "m_");
         if (sizeGiB < 1 || sizeGiB > 1024) throw new IllegalArgumentException("Invalid InstaBox disk size");
-        int current = diskSize(id);
-        if (current == sizeGiB) return;
-        if (current > sizeGiB) throw new IOException("Requested disk size would shrink the owned machine");
         byte[] body = ("{\"persistentDiskGiB\":" + sizeGiB + ",\"metadata\":null}").getBytes(StandardCharsets.UTF_8);
         call("PATCH", "/v1/machines/" + id, body, "application/json", "resize-" + id + "-" + sizeGiB,
                 null, 45, Set.of(200, 202));
         long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MINUTES.toNanos(5);
         while (true) {
-            if (diskSize(id) == sizeGiB) return;
+            JSONObject object = json(call("GET", "/v1/machines/" + id, null, null, null, null, 45, Set.of(200)));
+            if (!id.equals(machine(object).id()) || !(object.get("storage") instanceof JSONObject storage)
+                    || !(storage.get("sizeGiB") instanceof Integer size)) throw invalid();
+            if (size == sizeGiB) return;
             if (System.nanoTime() >= deadline) throw new IOException("InstaBox disk resize deadline expired");
             java.util.concurrent.TimeUnit.SECONDS.sleep(2);
         }
-    }
-
-    private int diskSize(String id) throws IOException, InterruptedException {
-        JSONObject object = json(call("GET", "/v1/machines/" + id, null, null, null, null, 45, Set.of(200)));
-        if (!id.equals(machine(object).id()) || !(object.get("storage") instanceof JSONObject storage)
-                || !(storage.get("sizeGiB") instanceof Integer size) || size < 1) throw invalid();
-        return size;
     }
 
     public Optional<Machine> findByName(String name) throws IOException, InterruptedException {
@@ -224,6 +230,7 @@ public final class InstaboxClient {
         Optional<Machine> machine = get(id);
         if (machine.isEmpty()) return;
         if (!name.equals(machine.get().name())) throw new IOException("InstaBox machine ownership does not match");
+        if ("creating".equals(machine.get().state())) throw new IOException("Owned machine creation is still in progress");
         JSONObject operation = json(call("DELETE", "/v1/machines/" + id, null, null,
                 "delete-" + id, id, 45, Set.of(202, 404)));
         if (operation == null) return;
@@ -262,9 +269,8 @@ public final class InstaboxClient {
 
     public void upload(String machineId, String path, byte[] bytes) throws IOException, InterruptedException {
         requireId(machineId, "m_");
-        if (path == null || !path.startsWith("/data/") || path.indexOf('\0') >= 0
-                || path.contains("/../") || path.endsWith("/..")
-                || bytes == null || bytes.length > 64 * 1024 * 1024) {
+        InstaboxValidation.validatePath(path);
+        if (bytes == null || bytes.length > 64 * 1024 * 1024) {
             throw new IllegalArgumentException("Invalid agent upload");
         }
         JSONObject uploaded = json(call("PUT", "/v1/machines/" + machineId + "/files?path=" + encode(path)
@@ -287,8 +293,12 @@ public final class InstaboxClient {
         string(result, "stdout");
         string(result, "stderr");
         if (integer(result, "exitCode") != 0 || bool(result, "timedOut") || bool(result, "truncated")) {
-            throw new IOException("InstaBox agent preparation did not complete successfully");
+            throw new PreparationFailedException();
         }
+    }
+
+    static final class PreparationFailedException extends IOException {
+        PreparationFailedException() { super("InstaBox agent preparation did not complete successfully"); }
     }
 
     private byte[] call(String method, String path, byte[] body, String contentType, String idempotencyKey,
