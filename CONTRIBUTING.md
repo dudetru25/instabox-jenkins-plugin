@@ -22,6 +22,10 @@ Never delete a machine without verified ownership.
 Run `bash ci/check.sh` locally with the standard toolchain or on an approved Jenkins worker.
 It requires Git, Maven, Python 3.9 or newer, and Java 21. It checks the package bridge, then
 runs Maven `clean verify` and produces `target/instabox.hpi`.
+
+The existing Jenkins parent supplies Spotless for Java and XML. Run
+`mvn spotless:apply` with Java 21 to format edits. Normal verification checks formatting.
+
 The Jenkinsfile uses standard Jenkins steps by default. Configure a Pipeline from
 SCM for this repository's `main` branch and add a string parameter named `SOURCE_SHA`.
 Provide a Linux worker labeled `instabox-plugin-build` with Maven and the required
@@ -67,7 +71,6 @@ The script checks the resulting manifest and writes `target/instabox.hpi.sha256`
 Local builds with source changes remain development artifacts and cannot prove
 that their bytes came from an immutable committed tree.
 
-
 ### Repository-owned CI
 
 The repository-owned `.github/workflows/jenkins.yml` declares the check command,
@@ -84,7 +87,6 @@ after approval for this repository. These are separate from package read credent
 Same-repository PR heads and default-branch pushes request the `check` lane.
 The trusted terminal status is `jenkins/instabox-jenkins-plugin/check`.
 Actions submission success does not prove native check success.
-
 
 Keep the standard Jenkinsfile and package bridge until native adoption is accepted.
 Automatic package submission remains separately gated by `JENKINS_PACKAGE_ENABLED`.

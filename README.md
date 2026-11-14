@@ -80,6 +80,65 @@ Use `linux-build && instabox` for InstaBox only. Jenkins controls scheduling.
 Labels select eligible agents. They do not enforce access permissions, provider
 priority, or shared CPU and memory budgets.
 
+## Per-request machine configuration
+
+The repo CI action passes one machine configuration through trusted Jenkins
+admission. Admission attaches an `InstaboxBuildConfiguration` action bound to the
+exact job, build number and source revision. The shared Pipeline uses
+`node(instaboxAllocate())` when that action is present. The native step needs no
+script approvals and waits for cloud capacity without holding a build executor.
+No additional cloud profile is required for each CPU, memory or storage combination.
+
+The administrator-only `InstaboxCloud.provisionConfiguredAgent(requestId, configuration)`
+method remains available for trusted integrations. Repository Pipelines use the
+native step, which takes its settings from the admitted build action rather than
+Pipeline arguments or build parameters.
+
+The configuration is a map with exactly these fields:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `schemaVersion` | Integer | `1` |
+| `snapshotId` | String | Pinned provider snapshot ID |
+| `vcpus` | Integer | Requested machine CPU count |
+| `memoryMiB` | Integer | Requested machine memory in MiB |
+| `diskGiB` | Integer | Target persistent disk size in GiB |
+
+The reusable repo CI workflow accepts this map as its JSON `machine` input. Its
+version-2 request contains both the machine map and exact source SHA. The site's
+admission adapter owns repository authorization, request deduplication, and the
+saved reporter contract. It verifies the actual build action and allocated node
+before reporting success. The plugin does not parse project recipes or receive
+provider credentials from repo workflows. Plugin installation alone does not
+upgrade an existing action or ingress contract. Legacy requests retain their
+configured-label path.
+
+Per-request admission requires a cloud with exactly one profile and explicit CPU
+and memory values. That profile supplies launch settings and the CPU, memory and
+disk ceilings. Multiple profiles or provider-default sizing are rejected.
+For example, a profile with a 200 GiB resize ceiling permits 100 and 200 GiB
+requests. The provider still validates allowed CPU/memory pairs and plan limits.
+Cloud endpoint, credentials, directories, initialization and runtime limits remain
+administrator settings. Requests cannot override them.
+
+The plugin creates from the requested snapshot at the requested CPU/memory size,
+without overriding its included disk at creation. It then grows `/data` to the
+target before initialization and agent connection. An already-completed resize
+is a no-op. A target below the existing size fails without shrinking the disk.
+
+The durable admission request ID selects the same node and provider idempotency
+key across retries. The saved node retains its original configuration across
+controller restarts. A conflicting configuration, used node, or retiring node is
+rejected. Configured nodes use only their unique node label, so unrelated builds
+cannot select them through the cloud's general label. All allocations share the
+cloud agent limit. A full cloud throws `CapacityUnavailableException` for admission
+to defer. It creates no node or provider request for that attempt.
+
+The Pipeline step retries that capacity condition and resumes after controller
+restart with the same build identity. Cancellation and build completion retire
+only that build's owned allocation, including a node that never received a task.
+A copied action cannot authorize another build or a different source revision.
+
 ## Lifecycle and builds
 
 API credentials stay on the controller. The plugin checks the SSH gateway host key
