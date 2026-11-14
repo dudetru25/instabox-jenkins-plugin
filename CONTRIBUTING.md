@@ -19,8 +19,8 @@ Never delete a machine without verified ownership.
 
 ## Checks
 
-Run `bash ci/check.sh` through the approved Jenkins queue and workers.
-It requires Python 3.9 or newer and Java 21. It checks the package bridge, then
+Run `bash ci/check.sh` locally with the standard toolchain or on an approved Jenkins worker.
+It requires Git, Maven, Python 3.9 or newer, and Java 21. It checks the package bridge, then
 runs Maven `clean verify` and produces `target/instabox.hpi`.
 The Jenkinsfile uses standard Jenkins steps by default. Configure a Pipeline from
 SCM for this repository's `main` branch and add a string parameter named `SOURCE_SHA`.
@@ -47,7 +47,8 @@ it calls the standard Jenkins job with `SOURCE_SHA`. Configure these bindings:
 
 Use a scoped service identity. Do not use controller administrator credentials.
 The workflow accepts only a successful native Jenkins run with the same `SOURCE_SHA`
-parameter and an archived `target/instabox.hpi`. Missing bindings fail explicitly
+parameter and an archived `target/instabox.hpi` whose manifest `Implementation-Build`
+equals that SHA. Missing bindings fail explicitly
 on a manual run. Automatic submission stays off until enabled.
 
 GitHub Actions performs submission and package transfer only. It does not run Maven
@@ -55,6 +56,17 @@ or allocate an alternative build worker. A timed-out or canceled workflow cancel
 only its own submitted job. An uncertain submission needs operator reconciliation
 before retrying. Manual package publication creates a `build-<full-SHA>` prerelease
 without changing the Maven version or publishing to the Jenkins update center.
+
+### Source provenance
+
+`ci/check.sh` validates the requested `SOURCE_SHA` when supplied, then writes
+the full source revision into the HPI through Maven archive metadata.
+Git archives use `.git_archival.txt`, expanded by `export-subst`.
+Archives without an expanded full revision fail before Maven runs.
+The script checks the resulting manifest and writes `target/instabox.hpi.sha256`.
+Local builds with source changes remain development artifacts and cannot prove
+that their bytes came from an immutable committed tree.
+
 
 ### Optional site admission
 

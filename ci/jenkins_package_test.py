@@ -25,14 +25,15 @@ class PackageTests(unittest.TestCase):
                       "actions": [{"parameters": [{"name": "SOURCE_SHA", "value": self.sha}]}],
                       "artifacts": [{"relativePath": "target/instabox.hpi"}]}
 
-    def package(self):
+    def package(self, build=None):
         output = io.BytesIO()
         with zipfile.ZipFile(output, "w") as archive:
-            archive.writestr("META-INF/MANIFEST.MF", "Short-Name: instabox\nPlugin-Version: 0.1.0-SNAPSHOT\n")
+            archive.writestr("META-INF/MANIFEST.MF", "Short-Name: instabox\nPlugin-Version: 0.1.0-SNAPSHOT\n"
+                             + ("" if build is None else "Implementation-Build: " + build + "\n"))
         return output.getvalue()
 
     def test_verified_package_has_checksum_and_uses_exact_native_artifact(self):
-        package = self.package()
+        package = self.package(self.sha)
         with tempfile.TemporaryDirectory() as directory, patch.object(
                 self.client, "json", return_value=self.build), patch.object(
                 self.client, "request", return_value=({}, package)) as request:
@@ -42,6 +43,21 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(package, (output / "instabox.hpi").read_bytes())
             self.assertEqual(hashlib.sha256(package).hexdigest() + "  instabox.hpi\n",
                              (output / "instabox.hpi.sha256").read_text())
+
+    def test_package_without_its_exact_source_build_is_not_collected(self):
+        for build in (None, "2" * 40, self.sha[:12],
+                      self.sha + "\nImplementation-Build: " + "2" * 40,
+                      "2" * 40 + "\nImplementation-Build: " + self.sha,
+                      self.sha + "\n suffix",
+                      "2" * 40 + "\n\nName: fixture\nImplementation-Build: " + self.sha,
+                      self.sha + "\nimplementation-build: " + "2" * 40):
+            with self.subTest(build=build), tempfile.TemporaryDirectory() as directory, patch.object(
+                    self.client, "json", return_value=self.build), patch.object(
+                    self.client, "request", return_value=({}, self.package(build))):
+                output = Path(directory) / "package"
+                with self.assertRaises(bridge.PackageError):
+                    self.client.collect(self.url, self.sha, output)
+                self.assertFalse(output.exists())
 
     def test_failed_wrong_or_missing_source_never_downloads_a_package(self):
         for fields in ({"result": "FAILURE"}, {"building": True}, {"actions": []},

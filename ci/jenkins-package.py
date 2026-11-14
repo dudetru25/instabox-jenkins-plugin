@@ -44,6 +44,17 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def validate_hpi(package, sha):
+    with zipfile.ZipFile(io.BytesIO(package)) as archive:
+        require(archive.getinfo("META-INF/MANIFEST.MF").file_size <= 2 * 1024 * 1024,
+                "hpi_manifest_too_large")
+        manifest = archive.read("META-INF/MANIFEST.MF").decode()
+        main = manifest.replace("\r\n", "\n").replace("\r", "\n").split("\n\n", 1)[0].replace("\n ", "")
+        flags = re.MULTILINE | re.IGNORECASE
+        require(re.findall(r"^Short-Name: (.*)$", main, flags) == ["instabox"], "unexpected_hpi")
+        require(re.findall(r"^Implementation-Build: (.*)$", main, flags) == [sha], "hpi_source_mismatch")
+
+
 class Jenkins:
     def __init__(self, root, submission, auth):
         self.root = https_url(root).rstrip("/")
@@ -116,11 +127,7 @@ class Jenkins:
         require(any(a.get("relativePath") == "target/instabox.hpi" for a in build.get("artifacts", [])),
                 "missing_hpi_artifact")
         package = self.request(url + "artifact/target/instabox.hpi", limit=64 * 1024 * 1024)[1]
-        with zipfile.ZipFile(io.BytesIO(package)) as archive:
-            require(archive.getinfo("META-INF/MANIFEST.MF").file_size <= 2 * 1024 * 1024,
-                    "hpi_manifest_too_large")
-            manifest = archive.read("META-INF/MANIFEST.MF").decode()
-            require(re.search(r"^Short-Name: instabox\r?$", manifest, re.MULTILINE), "unexpected_hpi")
+        validate_hpi(package, sha)
         destination.mkdir(exist_ok=True)
         (destination / "instabox.hpi").write_bytes(package)
         (destination / "instabox.hpi.sha256").write_text(

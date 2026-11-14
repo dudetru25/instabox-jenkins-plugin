@@ -12,4 +12,16 @@
     <dependency><groupId>org.jenkins-ci.plugins</groupId><artifactId>plain-credentials</artifactId><version>199.v9f8e1f741799</version></dependency>
     <dependency><groupId>org.jenkins-ci.plugins</groupId><artifactId>trilead-api</artifactId><version>2.284.v1974ea_324382</version></dependency>
   </dependencies>
+  <profiles>
+    <profile>
+      <id>source-provenance</id>
+      <activation><property><name>sourceRevision</name></property></activation>
+      <build><plugins><plugin>
+        <groupId>org.jenkins-ci.tools</groupId><artifactId>maven-hpi-plugin</artifactId>
+        <configuration><archive><manifestEntries>
+          <Implementation-Build>${sourceRevision}</Implementation-Build>
+        </manifestEntries></archive></configuration>
+      </plugin></plugins></build>
+    </profile>
+  </profiles>
 </project>
