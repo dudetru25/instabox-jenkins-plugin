@@ -68,6 +68,29 @@ Local builds with source changes remain development artifacts and cannot prove
 that their bytes came from an immutable committed tree.
 
 
+### Repository-owned CI
+
+The repository-owned `.github/workflows/jenkins.yml` declares the check command,
+Linux runner resources, local-first execution and archived HPI, checksum and test reports.
+Its generic `jenkins-submit.yml` sends metadata only. The controller reads the
+exact committed workflow and source. It owns capacity, trusted status reporting
+and workspace cleanup. Only a clean local busy result permits overflow.
+A started build failure never selects another route.
+
+This route needs an existing approved universal workflow engine and owner policy.
+Bind the `HOMELAB_JENKINS_URL` variable and the scoped `JENKINS_TRIGGER_USER`,
+`JENKINS_TRIGGER_TOKEN`, `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` secrets
+after approval for this repository. These are separate from package read credentials.
+Same-repository PR heads and default-branch pushes request the `check` lane.
+The trusted terminal status is `jenkins/instabox-jenkins-plugin/check`.
+Actions submission success does not prove native check success.
+
+
+Keep the standard Jenkinsfile and package bridge until native adoption is accepted.
+Automatic package submission remains separately gated by `JENKINS_PACKAGE_ENABLED`.
+Do not enable both producers for the same update. Release publication remains a
+separate manual action and requires explicit approval.
+
 ### Optional site admission
 
 The plugin and standard build need no private library or homelab service. Sites
