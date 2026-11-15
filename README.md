@@ -147,12 +147,14 @@ retain ownership. Failed cleanup keeps the node for reconciliation. Provider exp
 adds a bound if the controller is lost. Active Pipeline resumption on used agents
 is not supported.
 
-The [package workflow](.github/workflows/package.yml) submits builds to a standard
-Jenkins job. Jenkins builds and checks the HPI. No homelab service is required.
-The workflow collects successful packages as downloadable artifacts. A manual run
+The [package workflow](.github/workflows/package.yml) collects the primary Jenkins
+check's exact-source HPI as a downloadable artifact. Automatic collection requires
+a trusted successful status for the current default-branch head. A manual run
+can observe the primary check or explicitly request a standard Jenkins build, and
 can also create a prerelease with the HPI and checksum. Configure the bindings in
 [CONTRIBUTING.md](CONTRIBUTING.md) before enabling this route. Sites can opt into
-their existing admission service through a separate configuration flag.
+read-only observation through a separate configuration flag. The standard job
+needs no homelab service.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for build commands, migration, and failure handling.
 This is an independent project, not an official Jenkins or InstaBox product.
