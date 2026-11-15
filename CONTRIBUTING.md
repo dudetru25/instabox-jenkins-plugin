@@ -80,6 +80,11 @@ exact committed workflow and source. It owns capacity, trusted status reporting
 and workspace cleanup. Only a clean local busy result permits overflow.
 A started build failure never selects another route.
 
+The lane requests physical runner capacity separately from its workload profile.
+`small-web` retains its 4 CPU and 8 GiB workload budget.
+Requested capacity does not establish measured plugin demand.
+Admission must support this distinction before the lane is enabled.
+
 This route needs an existing approved universal workflow engine and owner policy.
 Bind the `HOMELAB_JENKINS_URL` variable and the scoped `JENKINS_TRIGGER_USER`,
 `JENKINS_TRIGGER_TOKEN`, `CF_ACCESS_CLIENT_ID` and `CF_ACCESS_CLIENT_SECRET` secrets
