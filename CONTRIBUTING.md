@@ -86,6 +86,34 @@ An uncertain submission needs operator reconciliation before retrying.
 Manual package publication defaults to false and creates a `build-<full-SHA>`
 prerelease without changing the Maven version or publishing to the Jenkins update center.
 
+### Qualify a 200 GiB Linux profile
+
+1. Check the workspace plan, allowed CPU and memory pairs, and disk quota.
+2. Select one Linux cloud profile with explicit CPU and memory ceilings. Set its
+   disk growth ceiling to 200 GiB. Size the runtime limit for the complete build.
+3. Put the agent workspace and temporary directory under the writable data mount.
+4. Use trusted admission to request `diskGiB: 200` for an approved snapshot.
+   Verify the provider reports 200 GiB and the guest workspace uses `/data`.
+   Record both usable bytes and peak demand. The root disk has a separate limit.
+5. Check that the build archives its outputs and retires its own allocation.
+   Record the native run, provider cleanup and HPI checksum with the result.
+
+The provider creates the included disk first. The plugin sends
+`PATCH /v1/machines/{id}` with `persistentDiskGiB` to grow it. It waits for
+provider readback before initializing the agent. A retry at the requested
+size makes no resize request. A smaller request fails before any resize.
+
+The Java tests exercise the 200 GiB request and retry against a fixture API.
+They do not read the filesystem of a live agent. Use a bounded, approved
+allocation for that proof. When replacing an installed plugin, retain its
+exact package and configuration for rollback. Require the replacement package's
+`Implementation-Build` and checksum to match the accepted build.
+
+Use the [provider storage guide](https://instabox.sh/docs/machines/storage) and
+[account limits](https://instabox.sh/docs/account/limits) for current entitlements.
+The Linux profile does not qualify the separate
+[macOS lease](https://instabox.sh/docs/machines/macos) API.
+
 ### Source provenance
 
 `ci/check.sh` validates the requested `SOURCE_SHA` when supplied, then writes
