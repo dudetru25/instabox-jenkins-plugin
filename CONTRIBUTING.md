@@ -89,19 +89,20 @@ prerelease without changing the Maven version or publishing to the Jenkins updat
 ### Qualify a 200 GiB Linux profile
 
 1. Check the workspace plan, allowed CPU and memory pairs, and disk quota.
-2. Select one Linux cloud profile with explicit CPU and memory ceilings. Set its
-   disk growth ceiling to 200 GiB. Size the runtime limit for the complete build.
+2. Use a dedicated cloud with exactly one Linux profile and explicit CPU and
+   memory ceilings. Reserve its label for qualification. A 200 GiB resize setting
+   also grows agents created through that label. The runtime limit is 5 to 120
+   minutes and includes the resize wait and agent initialization.
 3. Put the agent workspace and temporary directory under the writable data mount.
 4. Use trusted admission to request `diskGiB: 200` for an approved snapshot.
    Verify the provider reports 200 GiB and the guest workspace uses `/data`.
-   Record both usable bytes and peak demand. The root disk has a separate limit.
+   Record usable bytes and peak demand. Measure how long resize readback takes.
 5. Check that the build archives its outputs and retires its own allocation.
    Record the native run, provider cleanup and HPI checksum with the result.
 
-The provider creates the included disk first. The plugin sends
-`PATCH /v1/machines/{id}` with `persistentDiskGiB` to grow it. It waits for
-provider readback before initializing the agent. A retry at the requested
-size makes no resize request. A smaller request fails before any resize.
+See [per-request machine configuration](README.md#per-request-machine-configuration)
+for resize behavior. The plugin allows up to five minutes for provider readback
+before agent initialization.
 
 The Java tests exercise the 200 GiB request and retry against a fixture API.
 They do not read the filesystem of a live agent. Use a bounded, approved
