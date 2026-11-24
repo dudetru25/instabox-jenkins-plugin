@@ -2,7 +2,11 @@ package io.jenkins.plugins.instabox;
 
 import static org.junit.Assert.*;
 
+import hudson.model.ParametersAction;
+import hudson.model.ParametersDefinitionProperty;
 import hudson.model.Result;
+import hudson.model.StringParameterDefinition;
+import hudson.model.StringParameterValue;
 import hudson.slaves.RetentionStrategy;
 import java.util.Map;
 import org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition;
@@ -61,6 +65,32 @@ public class InstaboxAllocateStepTest {
 
     private hudson.model.ParametersAction source(String revision) {
         return new hudson.model.ParametersAction(new hudson.model.StringParameterValue("SOURCE_SHA", revision));
+    }
+
+    @Test
+    public void workflowAllocationRequiresTheAdmittedSourceAndConfiguration() throws Exception {
+        cloud();
+        var job = jenkins.createProject(WorkflowJob.class, "fixture-workflow");
+        String revision = "a".repeat(40);
+        String configuration = "{\"version\":1}";
+        job.addProperty(new ParametersDefinitionProperty(
+                new StringParameterDefinition("SOURCE_SHA", revision),
+                new StringParameterDefinition("WORKFLOW_CONFIGURATION", configuration)));
+        job.setDefinition(new CpsFlowDefinition("instaboxAllocate()", true));
+
+        var stale = new ParametersAction(
+                new StringParameterValue("SOURCE_SHA", revision),
+                new StringParameterValue("WORKFLOW_CONFIGURATION", "{\"version\":2}"));
+        var rejected = jenkins.assertBuildStatus(Result.FAILURE, job.scheduleBuild2(0, stale, action(job)));
+        jenkins.assertLogContains("does not match the build source revision", rejected);
+        assertTrue(jenkins.jenkins.getNodes().isEmpty());
+
+        var expected = new ParametersAction(
+                new StringParameterValue("SOURCE_SHA", revision),
+                new StringParameterValue("WORKFLOW_CONFIGURATION", configuration));
+        var admitted = action(job);
+        jenkins.assertBuildStatusSuccess(job.scheduleBuild2(0, expected, admitted));
+        assertEquals(admitted.getExpectedNodeName(), admitted.getNodeName());
     }
 
     @Test
