@@ -61,7 +61,7 @@ public final class InstaboxProfile extends AbstractDescribableImpl<InstaboxProfi
         this.javaExecutable = required(javaExecutable, "Java executable");
         if (!this.javaExecutable.equals("java")) validatePath(this.javaExecutable);
         this.initializationCommand = required(initializationCommand, "initialization command");
-        this.maxAgents = range(maxAgents, 0, 20, "profile agent limit");
+        this.maxAgents = range(maxAgents, 0, MAX_AGENTS, "profile agent limit");
         this.maxRunMinutes = range(maxRunMinutes, 5, 120, "runtime limit");
         this.provisioningTimeoutMinutes = range(provisioningTimeoutMinutes, 1, 60, "provisioning timeout");
         this.bootstrapTimeoutSeconds = range(bootstrapTimeoutSeconds, 1, 600, "bootstrap timeout");

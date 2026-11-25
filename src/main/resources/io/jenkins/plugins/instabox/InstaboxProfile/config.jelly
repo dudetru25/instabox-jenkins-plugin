@@ -10,7 +10,7 @@
   <f:entry title="Temporary directory" field="tempDirectory"><f:textbox/></f:entry>
   <f:entry title="Java executable" field="javaExecutable"><f:textbox default="java"/></f:entry>
   <f:entry title="Initialization command" field="initializationCommand"><f:textarea/></f:entry>
-  <f:entry title="Profile agent limit (0 shares cloud limit)" field="maxAgents"><f:number min="0" max="20" default="0"/></f:entry>
+  <f:entry title="Profile agent limit (0 shares cloud limit)" field="maxAgents"><f:number min="0" max="50" default="0"/></f:entry>
   <f:entry title="Runtime minutes" field="maxRunMinutes"><f:number min="5" max="120"/></f:entry>
   <f:entry title="Provisioning timeout minutes" field="provisioningTimeoutMinutes"><f:number min="1" max="60" default="10"/></f:entry>
   <f:entry title="Bootstrap timeout seconds" field="bootstrapTimeoutSeconds"><f:number min="1" max="600" default="300"/></f:entry>
