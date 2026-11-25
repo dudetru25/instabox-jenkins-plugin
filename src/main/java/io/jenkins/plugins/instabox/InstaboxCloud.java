@@ -283,6 +283,12 @@ public final class InstaboxCloud extends Cloud {
     /** Trusted admission calls this once per durable attempt, then allocates node(returnedName). */
     public synchronized String provisionConfiguredAgent(String requestId, Map<String, ?> configuration)
             throws IOException, Descriptor.FormException {
+        return provisionConfiguredAgent(requestId, configuration, null, null);
+    }
+
+    synchronized String provisionConfiguredAgent(
+            String requestId, Map<String, ?> configuration, String workflowConfiguration, String sourceSha)
+            throws IOException, Descriptor.FormException {
         Jenkins jenkins = Jenkins.get();
         jenkins.checkPermission(Jenkins.ADMINISTER);
         if (requestId == null || !requestId.matches("[A-Za-z0-9][A-Za-z0-9_-]{0,127}")) {
@@ -307,7 +313,8 @@ public final class InstaboxCloud extends Cloud {
         if (profileUnavailable(profile))
             throw new IOException("Configured profile is blocked; check cloud diagnostics");
         if (availableCapacity(jenkins, profile) == 0) throw new CapacityUnavailableException();
-        jenkins.addNode(new InstaboxAgent(nodeName, this, profile, requestId, machine));
+        String machineName = InstaboxMachineName.forBuild(nodeName, workflowConfiguration, sourceSha);
+        jenkins.addNode(new InstaboxAgent(nodeName, this, profile, requestId, machine, machineName));
         return nodeName;
     }
 

@@ -36,7 +36,7 @@ public final class InstaboxLauncher extends ComputerLauncher {
                 if (agent.isRetiring()) throw new IOException("Agent is retiring");
                 TimeUnit.SECONDS.sleep(2);
                 machine = client.get(machine.id()).orElseThrow(() -> new IOException("Owned machine disappeared"));
-                if (!agent.getNodeName().equals(machine.name())) throw new IOException("Machine ownership mismatch");
+                if (!agent.getMachineName().equals(machine.name())) throw new IOException("Machine ownership mismatch");
             }
             provisioning = false;
             String directory = InstaboxValidation.legacyPath(agent.getRemoteFS());
