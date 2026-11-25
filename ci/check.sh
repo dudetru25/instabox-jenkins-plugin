@@ -1,5 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
+
+# The InstaBox CI template exposes Java 21 separately from the default Java.
+if [[ -n ${JAVA_HOME_21_X64:-} ]]; then
+    export JAVA_HOME="$JAVA_HOME_21_X64"
+    export PATH="$JAVA_HOME/bin:$PATH"
+fi
+
 python3 -B -m unittest discover -s ci -p '*_test.py'
 export MAVEN_OPTS="-Xms128m -Xmx768m -XX:MaxMetaspaceSize=384m"
 revision=$(python3 -B ci/source-revision.py)
