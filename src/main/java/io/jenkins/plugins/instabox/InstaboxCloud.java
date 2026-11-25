@@ -64,7 +64,7 @@ public final class InstaboxCloud extends Cloud {
         super(InstaboxValidation.required(name, "name"));
         this.endpoint = InstaboxValidation.validateEndpoint(endpoint);
         this.credentialsId = InstaboxValidation.required(credentialsId, "credential reference");
-        this.maxAgents = InstaboxValidation.range(maxAgents, 1, 20, "agent limit");
+        this.maxAgents = InstaboxValidation.range(maxAgents, 1, InstaboxValidation.MAX_AGENTS, "agent limit");
         this.profiles = validateProfiles(profiles);
         if (hasLegacyProfile()) diskGiB = 20;
     }
@@ -134,7 +134,7 @@ public final class InstaboxCloud extends Cloud {
         }
         InstaboxValidation.validateEndpoint(endpoint);
         InstaboxValidation.required(credentialsId, "credential reference");
-        InstaboxValidation.range(maxAgents, 1, 20, "agent limit");
+        InstaboxValidation.range(maxAgents, 1, InstaboxValidation.MAX_AGENTS, "agent limit");
         profiles = validateProfiles(profiles);
         if (hasLegacyProfile() && diskGiB == 0) diskGiB = 20;
         label = template = remoteFs = initializationCommand = null;

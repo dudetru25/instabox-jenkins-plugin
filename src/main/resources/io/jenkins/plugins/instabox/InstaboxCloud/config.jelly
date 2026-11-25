@@ -3,7 +3,7 @@
   <f:entry title="Name" field="name"><f:textbox/></f:entry>
   <f:entry title="API endpoint" field="endpoint"><f:textbox/></f:entry>
   <f:entry title="API credential ID" field="credentialsId"><f:textbox/></f:entry>
-  <f:entry title="Agent limit" field="maxAgents"><f:textbox/></f:entry>
+  <f:entry title="Agent limit" field="maxAgents"><f:number min="1" max="50"/></f:entry>
   <j:if test="${instance.provisioningProblem != ''}">
     <f:description>${instance.provisioningProblem}</f:description>
   </j:if>

@@ -59,6 +59,51 @@ public class InstaboxLifecycleTest {
     }
 
     @Test
+    public void agentLimitAcceptsFiftyAndCountsPendingAndRetiringAgents() throws Exception {
+        assertThrows(IllegalArgumentException.class, () -> cloud(51));
+        assertThrows(IllegalArgumentException.class, () -> profile("build", "build", 51));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> new InstaboxCloud(
+                        "fixture-over",
+                        "https://provider.invalid",
+                        "fixture-credential",
+                        51,
+                        List.of(profile("build", "build", 0))));
+        var shared = new InstaboxCloud(
+                "fixture-shared-limit",
+                "https://provider.invalid",
+                "fixture-credential",
+                50,
+                List.of(profile("build", "build", 50)));
+        assertEquals(50, shared.getMaxAgents());
+        assertEquals(50, shared.getProfiles().getFirst().getMaxAgents());
+        var legacy = "<io.jenkins.plugins.instabox.InstaboxCloud><name>fixture-legacy</name>"
+                + "<endpoint>https://provider.invalid</endpoint><credentialsId>fixture-credential</credentialsId>"
+                + "<label>fixture-linux</label><template>ci</template><remoteFs>/data/fixture-agent</remoteFs>"
+                + "<initializationCommand>java -version</initializationCommand><maxAgents>LIMIT</maxAgents>"
+                + "<vcpus>2</vcpus><memoryMiB>4096</memoryMiB><diskGiB>20</diskGiB>"
+                + "<maxRunMinutes>15</maxRunMinutes></io.jenkins.plugins.instabox.InstaboxCloud>";
+        assertEquals(50, ((InstaboxCloud) Jenkins.XSTREAM2.fromXML(legacy.replace("LIMIT", "50"))).getMaxAgents());
+        assertThrows(RuntimeException.class, () -> Jenkins.XSTREAM2.fromXML(legacy.replace("LIMIT", "51")));
+
+        InstaboxCloud cloud = cloud(50);
+        var planned = List.copyOf(cloud.provision(Label.get("fixture-linux"), 51));
+        assertEquals(50, planned.size());
+        assertTrue(cloud.provision(Label.get("fixture-linux"), 1).isEmpty());
+        var retiring = (InstaboxAgent) planned.getFirst().future.get();
+        retiring.setRetentionStrategy(RetentionStrategy.NOOP);
+        retiring.setLauncher(new hudson.slaves.JNLPLauncher());
+        jenkins.jenkins.addNode(retiring);
+        retiring.requestRetirement();
+        // A retiring node keeps its slot until cleanup removes it.
+        assertTrue(cloud.provision(Label.get("fixture-linux"), 1).isEmpty());
+        retiring.terminate();
+        assertNull(jenkins.jenkins.getNode(retiring.getNodeName()));
+        assertEquals(1, cloud.provision(Label.get("fixture-linux"), 2).size());
+    }
+
+    @Test
     public void creationOperationSurvivesReloadBeforeAgentPreparation() throws Exception {
         var node = new InstaboxAgent("instabox-fixture-restart", cloud(1));
         node.setRetentionStrategy(RetentionStrategy.NOOP);
