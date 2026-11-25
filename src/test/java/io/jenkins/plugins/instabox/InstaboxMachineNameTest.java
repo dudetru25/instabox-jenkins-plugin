@@ -25,11 +25,13 @@ public class InstaboxMachineNameTest {
         assertTrue(bounded.matches("[a-z0-9-]{1,63}"));
         assertTrue(bounded.endsWith("-pr123-issue45-abcdef1234567890"));
         assertEquals(NODE, InstaboxMachineName.forBuild(NODE, workflow.toString(), "b".repeat(40)));
+        assertEquals(NODE, InstaboxMachineName.forBuild(NODE, workflow.toString(), null));
         assertEquals(NODE, InstaboxMachineName.forBuild(NODE, "bad metadata", SOURCE));
 
         workflow.remove("pullRequest");
         workflow.put("branch", "main");
         assertEquals(
-                "instabox-demo-repo-main-abcdef1234567890", InstaboxMachineName.forBuild(NODE, workflow.toString(), SOURCE));
+                "instabox-demo-repo-main-abcdef1234567890",
+                InstaboxMachineName.forBuild(NODE, workflow.toString(), SOURCE));
     }
 }

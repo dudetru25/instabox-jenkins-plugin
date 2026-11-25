@@ -13,7 +13,7 @@ final class InstaboxMachineName {
     private InstaboxMachineName() {}
 
     static String forBuild(String nodeName, String admittedWorkflow, String sourceSha) {
-        if (admittedWorkflow == null) return nodeName;
+        if (admittedWorkflow == null || sourceSha == null) return nodeName;
         JSONObject workflow;
         try {
             workflow = JSONObject.fromObject(admittedWorkflow);
