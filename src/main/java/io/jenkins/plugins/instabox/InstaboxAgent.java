@@ -1,7 +1,10 @@
 package io.jenkins.plugins.instabox;
 
 import com.cloudbees.plugins.credentials.CredentialsProvider;
+import hudson.model.Queue;
+import hudson.model.Run;
 import hudson.model.TaskListener;
+import hudson.model.queue.CauseOfBlockage;
 import hudson.security.ACL;
 import hudson.slaves.AbstractCloudSlave;
 import java.io.IOException;
@@ -66,7 +69,7 @@ public final class InstaboxAgent extends AbstractCloudSlave {
         setNodeDescription("Disposable InstaBox agent: " + profile.getName());
         setNumExecutors(1);
         setMode(Mode.EXCLUSIVE);
-        setLabelString(configuration == null ? profile.getLabels() : "");
+        setLabelString(requestId == null ? profile.getLabels() : "");
         setRetentionStrategy(new InstaboxRetention());
         cloudName = cloud.name;
         endpoint = cloud.getEndpoint();
@@ -302,7 +305,29 @@ public final class InstaboxAgent extends AbstractCloudSlave {
     }
 
     boolean matchesRequest(String id, InstaboxMachineConfiguration configuration) {
-        return requestId != null && requestId.equals(id) && machineConfiguration.matches(configuration);
+        return requestId != null
+                && requestId.equals(id)
+                && (machineConfiguration == null ? configuration == null : machineConfiguration.matches(configuration));
+    }
+
+    boolean canAcceptTask(Queue.Task task) {
+        if (requestId == null || machineConfiguration != null) return true;
+        if (!(task.getOwnerExecutable() instanceof Run<?, ?> run) || !run.isBuilding()) return false;
+        var admissions = run.getActions(InstaboxBuildConfiguration.class);
+        return admissions.size() == 1 && admissions.getFirst().ownsReservation(run, this);
+    }
+
+    private static final CauseOfBlockage OWNER_REQUIRED = new CauseOfBlockage() {
+        @Override
+        public String getShortDescription() {
+            return "This InstaBox agent is reserved for its admitted build";
+        }
+    };
+
+    @Override
+    public CauseOfBlockage canTake(Queue.BuildableItem item) {
+        // Jenkins also consults this hook for flyweight tasks.
+        return canAcceptTask(item.task) ? super.canTake(item) : OWNER_REQUIRED;
     }
 
     synchronized void requestRetirement() throws IOException {

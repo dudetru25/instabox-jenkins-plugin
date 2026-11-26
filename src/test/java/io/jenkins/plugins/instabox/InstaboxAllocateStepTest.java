@@ -94,6 +94,74 @@ public class InstaboxAllocateStepTest {
     }
 
     @Test
+    public void profileReservationUsesTheAdmittedHeadBranchAndPreservesTheDefaultTemplate() throws Exception {
+        var cloud = cloud();
+        var job = jenkins.createProject(WorkflowJob.class, "fixture-profile");
+        String revision = "a".repeat(40);
+        String workflow = """
+                {"repository":"fixture/app","branch":"main","pullRequest":222,
+                 "pullRequestHeadBranch":"fix/issue-45","sourceSha":"%s"}
+                """.formatted(revision);
+        job.addProperty(new ParametersDefinitionProperty(
+                new StringParameterDefinition("SOURCE_SHA", revision),
+                new StringParameterDefinition("WORKFLOW_CONFIGURATION", workflow)));
+        var admission = InstaboxBuildConfiguration.reserveProfile(
+                cloud.name, job.getFullName(), job.getNextBuildNumber(), "SOURCE_SHA", revision, "fixture-linux");
+        job.setDefinition(new CpsFlowDefinition("""
+                @com.cloudbees.groovy.cps.NonCPS
+                def verifyReservation(build, nodeName) {
+                    def worker = jenkins.model.Jenkins.get().getNode(nodeName)
+                    def queueItem = { task ->
+                        new hudson.model.Queue.BuildableItem(new hudson.model.Queue.WaitingItem(
+                            Calendar.getInstance(), task, []))
+                    }
+                    def owner = [getOwnerExecutable: { build }, getAssignedLabel: { worker.selfLabel },
+                        getDefaultAuthentication2: { item -> hudson.security.ACL.SYSTEM2 }] as hudson.model.Queue.Task
+                    def unrelated = [getOwnerExecutable: { null }] as hudson.model.Queue.FlyweightTask
+                    assert worker.canTake(queueItem(owner)) == null
+                    assert worker.canTake(queueItem(unrelated)).shortDescription.contains('reserved')
+                    def executor = new hudson.model.Executor(worker.toComputer(), 0)
+                    worker.retentionStrategy.taskCompleted(executor, unrelated, 0L)
+                    assert !worker.retiring && !worker.used
+                }
+                assert env.INSTABOX_MACHINE_RESERVED == 'true'
+                assert env.INSTABOX_MACHINE_CONFIGURED == null
+                def nodeName = instaboxAllocate()
+                assert nodeName == '%s'
+                verifyReservation(currentBuild.rawBuild, nodeName)
+                """.formatted(admission.getExpectedNodeName()), false));
+        var parameters = new ParametersAction(
+                new StringParameterValue("SOURCE_SHA", revision),
+                new StringParameterValue("WORKFLOW_CONFIGURATION", workflow));
+        jenkins.assertBuildStatusSuccess(job.scheduleBuild2(0, parameters, admission));
+        assertEquals(admission.getExpectedNodeName(), admission.getNodeName());
+        assertNull(admission.getConfiguration());
+
+        String request = "fixture-profile-capacity";
+        var profile = cloud.getProfiles().getFirst();
+        // The Workflow's allocation was retired even though it never entered a node.
+        assertNull(jenkins.jenkins.getNode(admission.getExpectedNodeName()));
+        String name = cloud.reserveProfileAgent(request, "fixture-linux", workflow, revision);
+        var node = (InstaboxAgent) jenkins.jenkins.getNode(name);
+        String suffix = name.substring("instabox-".length()).replace("-", "").substring(0, 16);
+        assertEquals("instabox-app-fix-issue-45-pr222-issue45-" + suffix, node.getMachineName());
+        assertTrue(node.matchesLaunchSettings(profile));
+        assertEquals("", node.getLabelString());
+        assertEquals(name, cloud.reserveProfileAgent(request, "fixture-linux", workflow, revision));
+        assertThrows(
+                InstaboxCloud.CapacityUnavailableException.class,
+                () -> cloud.reserveProfileAgent("fixture-next-profile", "fixture-linux", workflow, revision));
+        node.terminate();
+        assertNull(jenkins.jenkins.getNode(name));
+
+        String unicodeName = cloud.reserveProfileAgent(
+                "fixture-unicode-ref", "fixture-linux", workflow.replace("fix/issue-45", "修正"), revision);
+        var unicodeNode = (InstaboxAgent) jenkins.jenkins.getNode(unicodeName);
+        assertTrue(unicodeNode.getMachineName().matches("instabox-app-branch-pr222-[a-f0-9]{16}"));
+        unicodeNode.terminate();
+    }
+
+    @Test
     public void sandboxedAllocationRequiresTheAdministratorAttachedBuildAction() throws Exception {
         cloud();
         var job = jenkins.createProject(WorkflowJob.class, "fixture-step");
