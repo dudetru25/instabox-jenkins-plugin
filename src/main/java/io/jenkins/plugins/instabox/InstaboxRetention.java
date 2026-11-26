@@ -66,6 +66,11 @@ public final class InstaboxRetention extends RetentionStrategy<SlaveComputer> im
         if (executor.getOwner() instanceof SlaveComputer computer
                 && computer.getNode() instanceof InstaboxAgent agent) {
             computer.setAcceptingTasks(false);
+            if (!agent.canAcceptTask(task)) {
+                executor.interrupt();
+                retire(computer, agent);
+                return;
+            }
             try {
                 agent.markUsed();
             } catch (IOException error) {

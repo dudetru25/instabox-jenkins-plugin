@@ -108,10 +108,26 @@ public class InstaboxAllocateStepTest {
         var admission = InstaboxBuildConfiguration.reserveProfile(
                 cloud.name, job.getFullName(), job.getNextBuildNumber(), "SOURCE_SHA", revision, "fixture-linux");
         job.setDefinition(new CpsFlowDefinition("""
+                @com.cloudbees.groovy.cps.NonCPS
+                def verifyReservation(build, nodeName) {
+                    def worker = jenkins.model.Jenkins.get().getNode(nodeName)
+                    def dispatcher = hudson.ExtensionList.lookupSingleton(
+                        io.jenkins.plugins.instabox.InstaboxAgent.ReservationDispatcher)
+                    def queueItem = { task ->
+                        new hudson.model.Queue.BuildableItem(new hudson.model.Queue.WaitingItem(
+                            Calendar.getInstance(), task, []))
+                    }
+                    def owner = [getOwnerExecutable: { build }] as hudson.model.Queue.Task
+                    def unrelated = [getOwnerExecutable: { null }] as hudson.model.Queue.Task
+                    assert dispatcher.canTake(worker, queueItem(owner)) == null
+                    assert dispatcher.canTake(worker, queueItem(unrelated)) != null
+                }
                 assert env.INSTABOX_MACHINE_RESERVED == 'true'
                 assert env.INSTABOX_MACHINE_CONFIGURED == null
-                assert instaboxAllocate() == '%s'
-                """.formatted(admission.getExpectedNodeName()), true));
+                def nodeName = instaboxAllocate()
+                assert nodeName == '%s'
+                verifyReservation(currentBuild.rawBuild, nodeName)
+                """.formatted(admission.getExpectedNodeName()), false));
         var parameters = new ParametersAction(
                 new StringParameterValue("SOURCE_SHA", revision),
                 new StringParameterValue("WORKFLOW_CONFIGURATION", workflow));

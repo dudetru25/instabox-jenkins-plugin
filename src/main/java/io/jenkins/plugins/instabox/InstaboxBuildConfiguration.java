@@ -204,6 +204,13 @@ public final class InstaboxBuildConfiguration extends InvisibleAction implements
         }
     }
 
+    boolean ownsReservation(Run<?, ?> run, InstaboxAgent agent) {
+        return profileLabel != null
+                && buildId.equals(run.getExternalizableId())
+                && cloudName.equals(agent.getCloudName())
+                && agent.matchesRequest(requestId(), configuration);
+    }
+
     synchronized void retire(Run<?, ?> run) throws IOException {
         if (owner != run) throw new IOException("Machine configuration ownership does not match the build");
         closed = true;

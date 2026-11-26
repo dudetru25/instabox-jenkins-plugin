@@ -1,7 +1,13 @@
 package io.jenkins.plugins.instabox;
 
 import com.cloudbees.plugins.credentials.CredentialsProvider;
+import hudson.Extension;
+import hudson.model.Node;
+import hudson.model.Queue;
+import hudson.model.Run;
 import hudson.model.TaskListener;
+import hudson.model.queue.CauseOfBlockage;
+import hudson.model.queue.QueueTaskDispatcher;
 import hudson.security.ACL;
 import hudson.slaves.AbstractCloudSlave;
 import java.io.IOException;
@@ -305,6 +311,28 @@ public final class InstaboxAgent extends AbstractCloudSlave {
         return requestId != null
                 && requestId.equals(id)
                 && (machineConfiguration == null ? configuration == null : machineConfiguration.matches(configuration));
+    }
+
+    boolean canAcceptTask(Queue.Task task) {
+        if (requestId == null || machineConfiguration != null) return true;
+        if (!(task.getOwnerExecutable() instanceof Run<?, ?> run) || !run.isBuilding()) return false;
+        var admissions = run.getActions(InstaboxBuildConfiguration.class);
+        return admissions.size() == 1 && admissions.getFirst().ownsReservation(run, this);
+    }
+
+    @Extension
+    public static final class ReservationDispatcher extends QueueTaskDispatcher {
+        private static final CauseOfBlockage OWNER_REQUIRED = new CauseOfBlockage() {
+            @Override
+            public String getShortDescription() {
+                return "This InstaBox agent is reserved for its admitted build";
+            }
+        };
+
+        @Override
+        public CauseOfBlockage canTake(Node node, Queue.BuildableItem item) {
+            return node instanceof InstaboxAgent agent && !agent.canAcceptTask(item.task) ? OWNER_REQUIRED : null;
+        }
     }
 
     synchronized void requestRetirement() throws IOException {
