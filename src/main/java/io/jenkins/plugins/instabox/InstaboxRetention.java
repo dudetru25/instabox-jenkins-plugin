@@ -65,12 +65,11 @@ public final class InstaboxRetention extends RetentionStrategy<SlaveComputer> im
     public void taskAccepted(Executor executor, Queue.Task task) {
         if (executor.getOwner() instanceof SlaveComputer computer
                 && computer.getNode() instanceof InstaboxAgent agent) {
-            computer.setAcceptingTasks(false);
             if (!agent.canAcceptTask(task)) {
                 executor.interrupt();
-                retire(computer, agent);
                 return;
             }
+            computer.setAcceptingTasks(false);
             try {
                 agent.markUsed();
             } catch (IOException error) {
@@ -86,7 +85,8 @@ public final class InstaboxRetention extends RetentionStrategy<SlaveComputer> im
     @Override
     public void taskCompleted(Executor executor, Queue.Task task, long durationMS) {
         if (executor.getOwner() instanceof SlaveComputer computer
-                && computer.getNode() instanceof InstaboxAgent agent) {
+                && computer.getNode() instanceof InstaboxAgent agent
+                && agent.canAcceptTask(task)) {
             retire(computer, agent);
         }
     }

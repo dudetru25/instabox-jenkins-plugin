@@ -111,16 +111,18 @@ public class InstaboxAllocateStepTest {
                 @com.cloudbees.groovy.cps.NonCPS
                 def verifyReservation(build, nodeName) {
                     def worker = jenkins.model.Jenkins.get().getNode(nodeName)
-                    def dispatcher = hudson.ExtensionList.lookupSingleton(
-                        io.jenkins.plugins.instabox.InstaboxAgent.ReservationDispatcher)
                     def queueItem = { task ->
                         new hudson.model.Queue.BuildableItem(new hudson.model.Queue.WaitingItem(
                             Calendar.getInstance(), task, []))
                     }
-                    def owner = [getOwnerExecutable: { build }] as hudson.model.Queue.Task
-                    def unrelated = [getOwnerExecutable: { null }] as hudson.model.Queue.Task
-                    assert dispatcher.canTake(worker, queueItem(owner)) == null
-                    assert dispatcher.canTake(worker, queueItem(unrelated)) != null
+                    def owner = [getOwnerExecutable: { build }, getAssignedLabel: { worker.selfLabel },
+                        getDefaultAuthentication2: { item -> hudson.security.ACL.SYSTEM2 }] as hudson.model.Queue.Task
+                    def unrelated = [getOwnerExecutable: { null }] as hudson.model.Queue.FlyweightTask
+                    assert worker.canTake(queueItem(owner)) == null
+                    assert worker.canTake(queueItem(unrelated)).shortDescription.contains('reserved')
+                    def executor = new hudson.model.Executor(worker.toComputer(), 0)
+                    worker.retentionStrategy.taskCompleted(executor, unrelated, 0L)
+                    assert !worker.retiring && !worker.used
                 }
                 assert env.INSTABOX_MACHINE_RESERVED == 'true'
                 assert env.INSTABOX_MACHINE_CONFIGURED == null

@@ -1,13 +1,10 @@
 package io.jenkins.plugins.instabox;
 
 import com.cloudbees.plugins.credentials.CredentialsProvider;
-import hudson.Extension;
-import hudson.model.Node;
 import hudson.model.Queue;
 import hudson.model.Run;
 import hudson.model.TaskListener;
 import hudson.model.queue.CauseOfBlockage;
-import hudson.model.queue.QueueTaskDispatcher;
 import hudson.security.ACL;
 import hudson.slaves.AbstractCloudSlave;
 import java.io.IOException;
@@ -320,19 +317,17 @@ public final class InstaboxAgent extends AbstractCloudSlave {
         return admissions.size() == 1 && admissions.getFirst().ownsReservation(run, this);
     }
 
-    @Extension
-    public static final class ReservationDispatcher extends QueueTaskDispatcher {
-        private static final CauseOfBlockage OWNER_REQUIRED = new CauseOfBlockage() {
-            @Override
-            public String getShortDescription() {
-                return "This InstaBox agent is reserved for its admitted build";
-            }
-        };
-
+    private static final CauseOfBlockage OWNER_REQUIRED = new CauseOfBlockage() {
         @Override
-        public CauseOfBlockage canTake(Node node, Queue.BuildableItem item) {
-            return node instanceof InstaboxAgent agent && !agent.canAcceptTask(item.task) ? OWNER_REQUIRED : null;
+        public String getShortDescription() {
+            return "This InstaBox agent is reserved for its admitted build";
         }
+    };
+
+    @Override
+    public CauseOfBlockage canTake(Queue.BuildableItem item) {
+        // Jenkins also consults this hook for flyweight tasks.
+        return canAcceptTask(item.task) ? super.canTake(item) : OWNER_REQUIRED;
     }
 
     synchronized void requestRetirement() throws IOException {
