@@ -27,6 +27,7 @@ public final class InstaboxBuildConfiguration extends InvisibleAction implements
 
     private final String cloudName;
     private final InstaboxMachineConfiguration configuration;
+    private final String profileLabel;
     private final String buildId;
     private final String sourceParameter;
     private final String sourceSha;
@@ -42,6 +43,33 @@ public final class InstaboxBuildConfiguration extends InvisibleAction implements
             String sourceParameter,
             String sourceSha,
             Map<String, ?> configuration) {
+        this(cloudName, jobName, buildNumber, sourceParameter, sourceSha, configuration, null);
+    }
+
+    /** Reserve the admin-selected profile without overriding its machine settings. */
+    public static InstaboxBuildConfiguration reserveProfile(
+            String cloudName,
+            String jobName,
+            int buildNumber,
+            String sourceParameter,
+            String sourceSha,
+            String profileLabel) {
+        Jenkins.get().checkPermission(Jenkins.ADMINISTER);
+        if (profileLabel == null || profileLabel.isBlank()) {
+            throw new IllegalArgumentException("An admitted InstaBox profile label is required");
+        }
+        return new InstaboxBuildConfiguration(
+                cloudName, jobName, buildNumber, sourceParameter, sourceSha, null, profileLabel);
+    }
+
+    private InstaboxBuildConfiguration(
+            String cloudName,
+            String jobName,
+            int buildNumber,
+            String sourceParameter,
+            String sourceSha,
+            Map<String, ?> configuration,
+            String profileLabel) {
         Jenkins.get().checkPermission(Jenkins.ADMINISTER);
         if (jobName == null
                 || !jobName.matches("[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*")
@@ -52,16 +80,28 @@ public final class InstaboxBuildConfiguration extends InvisibleAction implements
                 || !sourceSha.matches("[a-f0-9]{40}")) {
             throw new IllegalArgumentException("An exact admitted job, build number and source revision are required");
         }
-        this.configuration = InstaboxMachineConfiguration.fromMap(configuration);
         if (!(Jenkins.get().getCloud(cloudName) instanceof InstaboxCloud cloud)) {
             throw new IllegalArgumentException("The admitted InstaBox cloud is unavailable");
         }
-        cloud.validateConfiguration(this.configuration);
+        this.profileLabel = profileLabel;
+        this.configuration = profileLabel == null ? InstaboxMachineConfiguration.fromMap(configuration) : null;
+        if (profileLabel == null) {
+            cloud.validateConfiguration(this.configuration);
+        } else {
+            cloud.profileForReservation(profileLabel);
+        }
         this.cloudName = cloudName;
         buildId = jobName + "#" + buildNumber;
         this.sourceParameter = sourceParameter;
         this.sourceSha = sourceSha;
         workflowConfiguration = admittedWorkflowConfiguration(jobName);
+        if (profileLabel != null) {
+            String node = getExpectedNodeName();
+            if (InstaboxMachineName.forBuild(node, workflowConfiguration, sourceSha)
+                    .equals(node)) {
+                throw new IllegalArgumentException("A profile reservation requires an admitted machine name");
+            }
+        }
     }
 
     /** Bind the trusted job default at admission. The Pipeline cannot replace it at allocation. */
@@ -89,7 +129,11 @@ public final class InstaboxBuildConfiguration extends InvisibleAction implements
     }
 
     public Map<String, Object> getConfiguration() {
-        return configuration.toMap();
+        return configuration == null ? null : configuration.toMap();
+    }
+
+    public String getProfileLabel() {
+        return profileLabel;
     }
 
     public String getBuildId() {
@@ -148,8 +192,10 @@ public final class InstaboxBuildConfiguration extends InvisibleAction implements
         }
         // Only a validated action created by an administrator can reach this privileged boundary.
         try (var ignored = ACL.as2(ACL.SYSTEM2)) {
-            String allocated = cloud.provisionConfiguredAgent(
-                    requestId(), configuration.toMap(), workflowConfiguration, sourceSha);
+            String allocated = profileLabel == null
+                    ? cloud.provisionConfiguredAgent(
+                            requestId(), configuration.toMap(), workflowConfiguration, sourceSha)
+                    : cloud.reserveProfileAgent(requestId(), profileLabel, workflowConfiguration, sourceSha);
             if (nodeName == null) {
                 nodeName = allocated;
                 run.save();
@@ -181,7 +227,12 @@ public final class InstaboxBuildConfiguration extends InvisibleAction implements
         public void buildEnvironmentFor(Run run, hudson.EnvVars environment, TaskListener listener) throws IOException {
             var actions = run.getActions(InstaboxBuildConfiguration.class);
             if (actions.size() > 1) throw new IOException("Build has conflicting admitted machine configurations");
-            if (!actions.isEmpty()) environment.put("INSTABOX_MACHINE_CONFIGURED", "true");
+            if (!actions.isEmpty()) {
+                String name = actions.getFirst().profileLabel == null
+                        ? "INSTABOX_MACHINE_CONFIGURED"
+                        : "INSTABOX_MACHINE_RESERVED";
+                environment.put(name, "true");
+            }
         }
     }
 

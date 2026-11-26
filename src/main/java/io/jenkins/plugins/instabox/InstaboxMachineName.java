@@ -23,12 +23,18 @@ final class InstaboxMachineName {
         if (!sourceSha.equals(workflow.opt("sourceSha"))
                 || !(workflow.opt("repository") instanceof String repository)
                 || !repository.matches("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
-                || !(workflow.opt("branch") instanceof String branch)) {
+                || !(workflow.opt("branch") instanceof String sourceBranch)) {
             return nodeName;
         }
+        String branch = workflow.opt("pullRequestHeadBranch") instanceof String headBranch ? headBranch : sourceBranch;
         String repoSlug = slug(repository.substring(repository.indexOf('/') + 1));
         String branchSlug = slug(branch);
-        if (repoSlug.isEmpty() || branchSlug.isEmpty()) return nodeName;
+        if (repoSlug.isEmpty()) return nodeName;
+        // A valid Unicode PR ref can have no characters usable in a provider name.
+        if (branchSlug.isEmpty()) {
+            if (!workflow.has("pullRequestHeadBranch")) return nodeName;
+            branchSlug = "branch";
+        }
 
         String suffix =
                 "-" + nodeName.substring(PREFIX.length()).replace("-", "").substring(0, 16);

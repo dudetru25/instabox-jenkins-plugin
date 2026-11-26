@@ -131,7 +131,10 @@ Machines created for admitted workflows use
 For repository `demo-repo` and branch `issue-45`, an example is
 `instabox-demo-repo-issue-45-pr123-issue45-abcdef1234567890`. PR and issue
 segments are omitted when unknown. Long names shorten the repository and branch
-segments. Label-based agents retain their UUID names.
+segments. Trusted admission can also reserve a default-profile agent for an exact
+build. It keeps that profile's machine template and size. For a pull request,
+the trusted head branch can be supplied separately from the checkout's base branch.
+Generic label provisioning keeps UUID names because a build has yet to claim its agent.
 
 The durable admission request ID selects the same node and provider idempotency
 key across retries. The saved node retains its original configuration across

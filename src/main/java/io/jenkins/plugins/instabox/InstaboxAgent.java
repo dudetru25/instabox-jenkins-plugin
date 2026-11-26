@@ -66,7 +66,7 @@ public final class InstaboxAgent extends AbstractCloudSlave {
         setNodeDescription("Disposable InstaBox agent: " + profile.getName());
         setNumExecutors(1);
         setMode(Mode.EXCLUSIVE);
-        setLabelString(configuration == null ? profile.getLabels() : "");
+        setLabelString(requestId == null ? profile.getLabels() : "");
         setRetentionStrategy(new InstaboxRetention());
         cloudName = cloud.name;
         endpoint = cloud.getEndpoint();
@@ -302,7 +302,9 @@ public final class InstaboxAgent extends AbstractCloudSlave {
     }
 
     boolean matchesRequest(String id, InstaboxMachineConfiguration configuration) {
-        return requestId != null && requestId.equals(id) && machineConfiguration.matches(configuration);
+        return requestId != null
+                && requestId.equals(id)
+                && (machineConfiguration == null ? configuration == null : machineConfiguration.matches(configuration));
     }
 
     synchronized void requestRetirement() throws IOException {
