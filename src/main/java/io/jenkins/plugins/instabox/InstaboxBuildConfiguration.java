@@ -148,7 +148,8 @@ public final class InstaboxBuildConfiguration extends InvisibleAction implements
         }
         // Only a validated action created by an administrator can reach this privileged boundary.
         try (var ignored = ACL.as2(ACL.SYSTEM2)) {
-            String allocated = cloud.provisionConfiguredAgent(requestId(), configuration.toMap());
+            String allocated = cloud.provisionConfiguredAgent(
+                    requestId(), configuration.toMap(), workflowConfiguration, sourceSha);
             if (nodeName == null) {
                 nodeName = allocated;
                 run.save();

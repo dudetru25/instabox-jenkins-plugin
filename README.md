@@ -126,6 +126,13 @@ without overriding its included disk at creation. It then grows `/data` to the
 target before initialization and agent connection. An already-completed resize
 is a no-op. A target below the existing size fails without shrinking the disk.
 
+Machines created for admitted workflows use
+`instabox-{repo}-{branch}-pr{prNumber}-issue{issueNumber}-{uniqueId}`.
+For repository `demo-repo` and branch `issue-45`, an example is
+`instabox-demo-repo-issue-45-pr123-issue45-abcdef1234567890`. PR and issue
+segments are omitted when unknown. Long names shorten the repository and branch
+segments. Label-based agents retain their UUID names.
+
 The durable admission request ID selects the same node and provider idempotency
 key across retries. The saved node retains its original configuration across
 controller restarts. A conflicting configuration, used node, or retiring node is

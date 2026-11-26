@@ -358,7 +358,11 @@ public class InstaboxLifecycleTest {
         cloud.setResizeDiskGiB(200);
         jenkins.jenkins.clouds.add(cloud);
         var configuration = machineConfiguration(200);
-        String name = cloud.provisionConfiguredAgent("fixture-admission", configuration);
+        String source = "a".repeat(40);
+        String workflow = """
+                {"repository":"example/site","branch":"devin/issue-45","pullRequest":123,"sourceSha":"%s"}
+                """.formatted(source);
+        String name = cloud.provisionConfiguredAgent("fixture-admission", configuration, workflow, source);
         var node = (InstaboxAgent) jenkins.jenkins.getNode(name);
         node.setRetentionStrategy(RetentionStrategy.NOOP);
         node.setLauncher(new hudson.slaves.JNLPLauncher());
@@ -397,6 +401,17 @@ public class InstaboxLifecycleTest {
                 transport.requests.get(1).headers().firstValue("Idempotency-Key"));
         var body = net.sf.json.JSONObject.fromObject(InstaboxClientTest.readBody(transport.requests.getFirst()));
         assertEquals(configuration.get("snapshotId"), body.getString("snapshotId"));
+        assertEquals(InstaboxCloud.configuredNodeName(cloud.name, "fixture-admission"), name);
+        assertTrue(body.getString("name").matches("instabox-site-devin-issue-45-pr123-issue45-[a-f0-9]{16}"));
+        assertEquals(restored.getMachineName(), body.getString("name"));
+        assertEquals(
+                name,
+                transport
+                        .requests
+                        .getFirst()
+                        .headers()
+                        .firstValue("Idempotency-Key")
+                        .orElseThrow());
         assertEquals(8, body.getInt("vcpus"));
         assertEquals(16384, body.getInt("memMiB"));
         assertFalse(body.containsKey("persistentDiskGiB"));
