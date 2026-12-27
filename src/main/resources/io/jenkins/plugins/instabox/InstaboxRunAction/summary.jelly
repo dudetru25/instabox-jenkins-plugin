@@ -1,0 +1,24 @@
+<?jelly escape-by-default='true'?>
+<j:jelly xmlns:j="jelly:core" xmlns:t="/lib/hudson">
+  <t:summary icon="symbol-computer">
+    <strong>InstaBox</strong> <code>${it.nodeName}</code>
+    <j:choose>
+      <j:when test="${it.cleanup == 'DELETED'}">Machine deletion verified</j:when>
+      <j:when test="${it.cleanup == 'NOT_CREATED'}">No machine created</j:when>
+      <j:otherwise>Cleanup pending</j:otherwise>
+    </j:choose>
+    <j:if test="${it.diagnostic != null}"><p>${it.diagnostic}</p></j:if>
+    <j:if test="${it.machineId != null}">
+      <details>
+        <summary>Machine and operations</summary>
+        <div>Machine <code>${it.machineId}</code></div>
+        <j:if test="${it.creationOperationId != null}">
+          <div>Create <code>${it.creationOperationId}</code></div>
+        </j:if>
+        <j:if test="${it.deletionOperationId != null}">
+          <div>Delete <code>${it.deletionOperationId}</code></div>
+        </j:if>
+      </details>
+    </j:if>
+  </t:summary>
+</j:jelly>

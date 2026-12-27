@@ -291,25 +291,27 @@ public final class InstaboxCloud extends Cloud {
             throws IOException, Descriptor.FormException {
         Jenkins.get().checkPermission(Jenkins.ADMINISTER);
         InstaboxMachineConfiguration machine = InstaboxMachineConfiguration.fromMap(configuration);
-        return provisionOwnedAgent(requestId, machine, null, workflowConfiguration, sourceSha);
+        return provisionOwnedAgent(requestId, machine, null, workflowConfiguration, sourceSha, null);
     }
 
     synchronized String reserveProfileAgent(
             String requestId, String profileLabel, String workflowConfiguration, String sourceSha)
             throws IOException, Descriptor.FormException {
         Jenkins.get().checkPermission(Jenkins.ADMINISTER);
-        return provisionOwnedAgent(
-                requestId, null, profileForReservation(profileLabel), workflowConfiguration, sourceSha);
+        return provisionOwnedAgent(requestId, null, profileLabel, workflowConfiguration, sourceSha, null);
     }
 
-    private String provisionOwnedAgent(
+    synchronized String provisionOwnedAgent(
             String requestId,
             InstaboxMachineConfiguration machine,
-            InstaboxProfile reservedProfile,
+            String profileLabel,
             String workflowConfiguration,
-            String sourceSha)
+            String sourceSha,
+            hudson.model.Run<?, ?> owner)
             throws IOException, Descriptor.FormException {
         Jenkins jenkins = Jenkins.get();
+        jenkins.checkPermission(Jenkins.ADMINISTER);
+        InstaboxProfile reservedProfile = profileLabel == null ? null : profileForReservation(profileLabel);
         if (requestId == null || !requestId.matches("[A-Za-z0-9][A-Za-z0-9_-]{0,127}")) {
             throw new IllegalArgumentException("A durable admission request ID is required");
         }
@@ -325,6 +327,7 @@ public final class InstaboxCloud extends Cloud {
             }
             if (agent.isRetiring() || agent.isUsed())
                 throw new IOException("Admission request agent is already used or retiring");
+            if (owner != null) agent.bindOwner(owner, sourceSha);
             return nodeName;
         }
         InstaboxProfile profile = reservedProfile;
@@ -339,7 +342,9 @@ public final class InstaboxCloud extends Cloud {
         if (reservedProfile != null && machineName.equals(nodeName)) {
             throw new IllegalArgumentException("A profile reservation requires an admitted machine name");
         }
-        jenkins.addNode(new InstaboxAgent(nodeName, this, profile, requestId, machine, machineName));
+        var agent = new InstaboxAgent(nodeName, this, profile, requestId, machine, machineName);
+        if (owner != null) agent.bindOwner(owner, sourceSha);
+        jenkins.addNode(agent);
         return nodeName;
     }
 
@@ -365,6 +370,9 @@ public final class InstaboxCloud extends Cloud {
 
     void validateConfiguration(InstaboxMachineConfiguration machine) {
         InstaboxProfile profile = configuredProfile();
+        if (InstaboxWindows.matches(profile.getTemplate())) {
+            InstaboxWindows.validateSize(machine.getVcpus(), machine.getMemoryMiB());
+        }
         if (machine.getVcpus() > profile.getVcpus()
                 || machine.getMemoryMiB() > profile.getMemoryMiB()
                 || machine.getDiskGiB() > Math.max(20, profile.getResizeDiskGiB())) {

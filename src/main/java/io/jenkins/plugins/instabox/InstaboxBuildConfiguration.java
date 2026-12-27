@@ -190,12 +190,16 @@ public final class InstaboxBuildConfiguration extends InvisibleAction implements
         if (!(Jenkins.get().getCloud(cloudName) instanceof InstaboxCloud cloud)) {
             throw new IOException("The admitted InstaBox cloud is unavailable");
         }
+        String expected = getExpectedNodeName();
+        var report = InstaboxRunAction.bind(run, expected, sourceSha);
+        if (!"PENDING".equals(report.getCleanup())
+                || (nodeName != null && Jenkins.get().getNode(expected) == null)) {
+            throw new IOException("The original InstaBox allocation has already retired");
+        }
         // Only a validated action created by an administrator can reach this privileged boundary.
         try (var ignored = ACL.as2(ACL.SYSTEM2)) {
-            String allocated = profileLabel == null
-                    ? cloud.provisionConfiguredAgent(
-                            requestId(), configuration.toMap(), workflowConfiguration, sourceSha)
-                    : cloud.reserveProfileAgent(requestId(), profileLabel, workflowConfiguration, sourceSha);
+            String allocated = cloud.provisionOwnedAgent(
+                    requestId(), configuration, profileLabel, workflowConfiguration, sourceSha, run);
             if (nodeName == null) {
                 nodeName = allocated;
                 run.save();
@@ -205,26 +209,30 @@ public final class InstaboxBuildConfiguration extends InvisibleAction implements
     }
 
     boolean ownsReservation(Run<?, ?> run, InstaboxAgent agent) {
-        return profileLabel != null
-                && buildId.equals(run.getExternalizableId())
+        return buildId.equals(run.getExternalizableId())
                 && cloudName.equals(agent.getCloudName())
+                && agent.matchesOwner(run)
                 && agent.matchesRequest(requestId(), configuration);
     }
 
     synchronized void retire(Run<?, ?> run) throws IOException {
         if (owner != run) throw new IOException("Machine configuration ownership does not match the build");
+        // Ignore callbacks from a deleted job before writing a replacement's build.xml or touching its node.
+        try (var ignored = ACL.as2(ACL.SYSTEM2)) {
+            if (Run.fromExternalizableId(buildId) != run) return;
+        }
         closed = true;
         run.save();
         String expected = getExpectedNodeName();
         var node = Jenkins.get().getNode(expected);
-        if (node instanceof InstaboxAgent agent
-                && cloudName.equals(agent.getCloudName())
-                && agent.matchesRequest(requestId(), configuration)) {
+        if (node instanceof InstaboxAgent agent && ownsReservation(run, agent)) {
             agent.requestRetirement();
             if (agent.toComputer() instanceof hudson.slaves.SlaveComputer computer
                     && agent.getRetentionStrategy() instanceof InstaboxRetention retention) {
                 retention.retire(computer, agent);
             }
+        } else if (nodeName == null && node == null) {
+            InstaboxRunAction.bind(run, expected, sourceSha).noAllocation();
         }
     }
 

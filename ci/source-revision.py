@@ -6,7 +6,8 @@ import subprocess
 
 
 def revision(root, expected):
-    if (root / ".git").exists():
+    checkout = (root / ".git").exists()
+    if checkout:
         value = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
     else:
         value = (root / ".git_archival.txt").read_text(encoding="ascii").strip()
@@ -14,6 +15,8 @@ def revision(root, expected):
         raise ValueError("source_revision_missing")
     if expected and expected != value:
         raise ValueError("source_revision_mismatch")
+    if expected and checkout and subprocess.check_output(["git", "status", "--porcelain"], cwd=root):
+        raise ValueError("source_checkout_dirty")
     return value
 
 

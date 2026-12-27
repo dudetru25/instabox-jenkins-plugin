@@ -230,6 +230,39 @@ public class InstaboxAllocateStepTest {
     }
 
     @Test
+    public void lateCompletionCannotRetireANewBuildUsingTheSameJobNameAndNumber() throws Exception {
+        cloud();
+        String name = "recreated-job";
+        var old = jenkins.createProject(WorkflowJob.class, name);
+        old.setDefinition(new CpsFlowDefinition("return", true));
+        var previous = action(old);
+        var original =
+                jenkins.assertBuildStatusSuccess(old.scheduleBuild2(0, source(previous.getSourceSha()), previous));
+        old.delete();
+
+        var replacement = jenkins.createProject(WorkflowJob.class, name);
+        replacement.setDefinition(new CpsFlowDefinition("instaboxAllocate(); echo 'Allocated again'; sleep 120", true));
+        var current = action(replacement);
+        assertEquals(previous.getExpectedNodeName(), current.getExpectedNodeName());
+        var run = replacement
+                .scheduleBuild2(0, source(current.getSourceSha()), current)
+                .getStartCondition()
+                .get(30, TimeUnit.SECONDS);
+        jenkins.waitForMessage("Allocated again", run);
+        var node = (InstaboxAgent) jenkins.jenkins.getNode(current.getExpectedNodeName());
+        assertNotNull(node);
+        try {
+            previous.retire(original);
+            assertFalse(node.isRetiring());
+            assertSame(node, jenkins.jenkins.getNode(node.getNodeName()));
+            assertEquals("PENDING", run.getAction(InstaboxRunAction.class).getCleanup());
+        } finally {
+            run.doStop();
+            jenkins.assertBuildStatus(Result.ABORTED, jenkins.waitForCompletion(run));
+        }
+    }
+
+    @Test
     public void cancellationWhileCapacityIsFullCreatesNoExtraMachine() throws Exception {
         var cloud = cloud();
         String holderName = cloud.provisionConfiguredAgent("fixture-capacity-holder", configuration());
@@ -245,6 +278,13 @@ public class InstaboxAllocateStepTest {
         run.doStop();
         jenkins.assertBuildStatus(Result.ABORTED, jenkins.waitForCompletion(run));
         assertNull(action.getNodeName());
+        var report = run.getAction(InstaboxRunAction.class);
+        assertEquals("ABORTED", report.getResult());
+        assertEquals("NOT_CREATED", report.getCleanup());
+        assertEquals(action.getExpectedNodeName(), report.getNodeName());
+        assertEquals(action.getSourceSha(), report.getSourceSha());
+        assertNull(report.getMachineId());
+        assertFalse(report.isSuccessful());
         assertEquals(java.util.List.of(holder), jenkins.jenkins.getNodes());
         assertFalse(holder.isRetiring());
         holder.terminate();

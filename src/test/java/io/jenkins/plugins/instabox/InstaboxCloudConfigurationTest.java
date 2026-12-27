@@ -112,6 +112,58 @@ public class InstaboxCloudConfigurationTest {
     }
 
     @Test
+    public void windowsProfilesAcceptDedicatedDrivePathsAndOnlyHeadlessSupportedSizes() {
+        String directory = "C:\\Build Files\\Jenkins";
+        for (int cpu : List.of(0, 4, 8, 16)) {
+            var windows = windowsProfile("windows-build", directory, cpu, cpu * 2048);
+            assertEquals(directory, windows.getRemoteFs());
+            assertEquals("C:\\Program Files\\Java\\bin\\java.exe", windows.getJavaExecutable());
+            assertEquals("D:\\Build Temp", windows.getTempDirectory());
+        }
+        for (String unsafe : List.of(
+                "C:\\",
+                "C:relative",
+                "\\\\host\\share",
+                "/work/linux",
+                "C:\\a\\..\\b",
+                "C:\\bad.\\work",
+                "C:\\NUL.log",
+                "C:\\temp:stream",
+                "C:\\'x'",
+                "C:\\a;exit",
+                "C:\\$Path",
+                "C:\\bad\nline",
+                "C:\\file | exit",
+                "C:\\%TEMP%",
+                "C:\\a\\\\b")) {
+            assertThrows(unsafe, IllegalArgumentException.class, () -> windowsProfile("windows", unsafe, 4, 8192));
+        }
+        for (String unsupported : List.of("windows desktop", "windows-interactive", "Desktop.UI")) {
+            assertThrows(IllegalArgumentException.class, () -> windowsProfile(unsupported, directory, 4, 8192));
+        }
+        assertThrows(IllegalArgumentException.class, () -> windowsProfile("windows", directory, 2, 4096));
+        assertThrows(IllegalArgumentException.class, () -> windowsProfile("windows", directory, 8, 8192));
+        assertThrows(IllegalArgumentException.class, () -> windowsProfile("windows", directory, 32, 65536));
+    }
+
+    static InstaboxProfile windowsProfile(String labels, String directory, int cpu, int memory) {
+        return new InstaboxProfile(
+                "windows-worker",
+                labels,
+                "windows",
+                cpu,
+                memory,
+                directory,
+                "D:\\Build Temp",
+                "C:\\Program Files\\Java\\bin\\java.exe",
+                "Get-Command git.exe -ErrorAction Stop",
+                1,
+                45,
+                10,
+                120);
+    }
+
+    @Test
     public void flatOperatorAccessCannotDiscardProfileSettings() {
         var multiple = new InstaboxCloud(
                 "fixture-flat",

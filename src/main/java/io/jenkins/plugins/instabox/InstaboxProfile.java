@@ -56,10 +56,21 @@ public final class InstaboxProfile extends AbstractDescribableImpl<InstaboxProfi
         validateSize(vcpus, memoryMiB);
         this.vcpus = vcpus;
         this.memoryMiB = memoryMiB;
-        this.remoteFs = validatePath(remoteFs);
-        this.tempDirectory = validatePath(tempDirectory);
-        this.javaExecutable = required(javaExecutable, "Java executable");
-        if (!this.javaExecutable.equals("java")) validatePath(this.javaExecutable);
+        if (InstaboxWindows.matches(this.template)) {
+            InstaboxWindows.validateSize(vcpus, memoryMiB);
+            if (Arrays.stream(atoms)
+                    .anyMatch(atom -> atom.matches("(?i)(?:.*[_.-])?(desktop|interactive)(?:[_.-].*)?"))) {
+                throw new IllegalArgumentException("Windows SSH workers support headless tasks only");
+            }
+            this.remoteFs = InstaboxWindows.path(remoteFs);
+            this.tempDirectory = InstaboxWindows.path(tempDirectory);
+            this.javaExecutable = InstaboxWindows.javaPath(javaExecutable);
+        } else {
+            this.remoteFs = validatePath(remoteFs);
+            this.tempDirectory = validatePath(tempDirectory);
+            this.javaExecutable = required(javaExecutable, "Java executable");
+            if (!this.javaExecutable.equals("java")) validatePath(this.javaExecutable);
+        }
         this.initializationCommand = required(initializationCommand, "initialization command");
         this.maxAgents = range(maxAgents, 0, MAX_AGENTS, "profile agent limit");
         this.maxRunMinutes = range(maxRunMinutes, 5, 120, "runtime limit");

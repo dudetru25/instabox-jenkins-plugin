@@ -184,17 +184,38 @@ public final class InstaboxClient {
         long monotonicDeadline =
                 System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(remainingMillis);
         while (System.nanoTime() < monotonicDeadline) {
-            JSONObject operation = json(call(
-                    "GET", "/v1/operations/" + operationId + "?wait=25s", null, null, null, null, 40, Set.of(200)));
-            if (!operationId.equals(string(operation, "id"))
-                    || !machineId.equals(string(operation, "machineId"))
-                    || !"create".equals(string(operation, "type"))) throw invalid();
-            String state = string(operation, "state");
-            if ("succeeded".equals(state)) return;
-            if ("failed".equals(state)) throw new CreationFailedException();
-            if (!Set.of("queued", "running").contains(state)) throw invalid();
+            OperationState state = operationState(operationId, machineId, "create");
+            if (state == OperationState.SUCCEEDED) return;
+            if (state == OperationState.FAILED) throw new CreationFailedException();
         }
         throw new IOException("InstaBox creation operation deadline expired");
+    }
+
+    enum OperationState {
+        PENDING,
+        SUCCEEDED,
+        FAILED
+    }
+
+    private OperationState operationState(String operationId, String machineId, String type)
+            throws IOException, InterruptedException {
+        JSONObject operation = json(
+                call("GET", "/v1/operations/" + operationId + "?wait=25s", null, null, null, null, 40, Set.of(200)));
+        if (!operationId.equals(string(operation, "id"))
+                || !machineId.equals(string(operation, "machineId"))
+                || !type.equals(string(operation, "type"))) throw invalid();
+        return switch (string(operation, "state")) {
+            case "succeeded" -> OperationState.SUCCEEDED;
+            case "failed" -> OperationState.FAILED;
+            case "queued", "running" -> OperationState.PENDING;
+            default -> throw invalid();
+        };
+    }
+
+    OperationState deletionState(String operationId, String machineId) throws IOException, InterruptedException {
+        requireId(operationId, "op_");
+        requireId(machineId, "m_");
+        return operationState(operationId, machineId, "delete");
     }
 
     static final class CreationFailedException extends IOException {
@@ -276,16 +297,30 @@ public final class InstaboxClient {
     }
 
     public void deleteOwned(String id, String name) throws IOException, InterruptedException {
+        if (ownedMachine(id, name).isPresent()) requestDeletion(id, null);
+    }
+
+    Optional<Machine> ownedMachine(String id, String name) throws IOException, InterruptedException {
         requireName(name);
         Optional<Machine> machine = get(id);
-        if (machine.isEmpty()) return;
+        if (machine.isEmpty()) return machine;
         if (!name.equals(machine.get().name())) throw new IOException("InstaBox machine ownership does not match");
         if ("creating".equals(machine.get().state()))
             throw new IOException("Owned machine creation is still in progress");
-        JSONObject operation =
-                json(call("DELETE", "/v1/machines/" + id, null, null, "delete-" + id, id, 45, Set.of(202, 404)));
-        if (operation == null) return;
+        return machine;
+    }
+
+    // The caller persists the verified owner and attempt before sending this request.
+    String requestDeletion(String id, String failedOperation) throws IOException, InterruptedException {
+        requireId(id, "m_");
+        if (failedOperation != null) requireId(failedOperation, "op_");
+        String key = "delete-" + id + (failedOperation == null ? "" : "-" + failedOperation);
+        JSONObject operation = json(call("DELETE", "/v1/machines/" + id, null, null, key, id, 45, Set.of(202)));
         if (!id.equals(string(operation, "machineId")) || !"delete".equals(string(operation, "type"))) throw invalid();
+        String operationId = string(operation, "id");
+        requireResponseId(operationId, "op_");
+        if (operationId.equals(failedOperation)) throw invalid();
+        return operationId;
     }
 
     public SshToken sshToken(String id) throws IOException, InterruptedException {
@@ -519,7 +554,7 @@ public final class InstaboxClient {
         return new IOException("InstaBox returned an invalid API response");
     }
 
-    private static String digest(byte[] bytes) {
+    static String digest(byte[] bytes) {
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
         } catch (NoSuchAlgorithmException unavailable) {

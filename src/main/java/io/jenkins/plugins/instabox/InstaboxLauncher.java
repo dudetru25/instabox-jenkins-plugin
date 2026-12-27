@@ -19,10 +19,14 @@ public final class InstaboxLauncher extends ComputerLauncher {
     public synchronized void launch(SlaveComputer computer, TaskListener listener)
             throws IOException, InterruptedException {
         if (!(computer.getNode() instanceof InstaboxAgent agent)) throw new IOException("Missing InstaBox node");
-        if (agent.isRetiring()) return;
-        if (!agent.isUsed() && !agent.canRetryLaunch()) return;
-        if (agent.isUsed()) computer.setAcceptingTasks(false);
-        InstaboxClient client = agent.client();
+        if (!agent.canRetryLaunch()) return;
+        InstaboxClient client;
+        try {
+            client = agent.client();
+        } catch (IOException unavailable) {
+            agent.problem("Provider credential unavailable");
+            throw unavailable;
+        }
         InstaboxClient.SshToken token = null;
         boolean connected = false;
         boolean provisioning = true;
@@ -39,7 +43,6 @@ public final class InstaboxLauncher extends ComputerLauncher {
                 if (!agent.getMachineName().equals(machine.name())) throw new IOException("Machine ownership mismatch");
             }
             provisioning = false;
-            String directory = InstaboxValidation.legacyPath(agent.getRemoteFS());
             if (!agent.isPrepared()) {
                 listener.getLogger().println("Preparing owned InstaBox machine");
                 if (agent.getResizeDiskGiB() > 0) {
@@ -47,21 +50,33 @@ public final class InstaboxLauncher extends ComputerLauncher {
                     client.resizeDisk(machine.id(), agent.getResizeDiskGiB());
                 }
                 stage = "initialization command";
-                client.execute(machine.id(), agent.initializationCommand(), agent.bootstrapTimeoutSeconds());
+                String command = agent.initializationCommand();
+                if (agent.isWindows()) command = InstaboxWindows.initialize(command);
+                client.execute(machine.id(), command, agent.bootstrapTimeoutSeconds());
                 stage = "agent directory";
                 client.execute(machine.id(), prepareCommand(agent), 30);
-                stage = "agent upload";
-                client.upload(machine.id(), directory + "/agent.jar", new Slave.JnlpJar("agent.jar").readFully());
-                agent.markPrepared();
+                if (!agent.isWindows()) {
+                    stage = "agent upload";
+                    client.upload(
+                            machine.id(),
+                            agent.agentDirectory() + "/agent.jar",
+                            new Slave.JnlpJar("agent.jar").readFully());
+                    agent.markPrepared();
+                }
             }
             stage = "SSH token";
             token = client.sshToken(machine.id());
             String expected = token.hostKeyFingerprint();
             stage = "SSH connection";
             connection = new Connection(token.host(), token.port());
-            connection.connect((host, port, algorithm, key) -> fingerprint(key).equals(expected), 30_000, 30_000);
+            connection.connect((host, port, algorithm, key) -> verifyHostKey(expected, key), 30_000, 30_000);
             if (!connection.authenticateWithNone(token.token()))
                 throw new IOException("SSH gateway rejected authentication");
+            if (agent.isWindows() && !agent.isPrepared()) {
+                stage = "agent upload";
+                InstaboxWindows.upload(connection, agent.agentDirectory(), new Slave.JnlpJar("agent.jar").readFully());
+                agent.markPrepared();
+            }
             stage = "agent channel";
             Session session = connection.openSession();
             session.execCommand(launchCommand(agent));
@@ -84,6 +99,7 @@ public final class InstaboxLauncher extends ComputerLauncher {
                     : error.getClass().getSimpleName();
             listener.error("InstaBox agent launch failed during " + stage + " (" + failure
                     + "); retaining ownership until cleanup completes");
+            agent.problem(stage + " (" + failure + ")");
             if (provisioning && agent.deferLaunchFailure(error)) {
                 listener.getLogger().println("Provisioning identity retained; retry delayed for one minute");
                 return;
@@ -99,6 +115,7 @@ public final class InstaboxLauncher extends ComputerLauncher {
             agent.terminate();
             throw new IOException("InstaBox agent launch failed");
         } catch (InterruptedException interrupted) {
+            agent.problem("Launch interrupted during " + stage);
             agent.requestRetirement();
             throw interrupted;
         } finally {
@@ -113,13 +130,20 @@ public final class InstaboxLauncher extends ComputerLauncher {
     }
 
     static String prepareCommand(InstaboxAgent agent) {
-        String directory = InstaboxValidation.legacyPath(agent.getRemoteFS());
+        String directory = agent.agentDirectory();
+        if (agent.isWindows()) {
+            return InstaboxWindows.prepare(directory, agent.tempDirectory(), agent.javaExecutable());
+        }
         String temporary = InstaboxValidation.validatePath(agent.tempDirectory());
         return "mkdir -p '" + directory + "' '" + temporary + "' && chmod 700 '" + directory + "' '" + temporary + "'";
     }
 
     static String launchCommand(InstaboxAgent agent) {
-        String directory = InstaboxValidation.legacyPath(agent.getRemoteFS());
+        String directory = agent.agentDirectory();
+        if (agent.isWindows()) {
+            return InstaboxWindows.launch(
+                    agent.getNodeName(), directory, agent.tempDirectory(), agent.javaExecutable());
+        }
         String temporary = InstaboxValidation.validatePath(agent.tempDirectory());
         String java = agent.javaExecutable();
         if (!"java".equals(java)) InstaboxValidation.validatePath(java);
@@ -127,12 +151,13 @@ public final class InstaboxLauncher extends ComputerLauncher {
                 + temporary + "' -jar agent.jar -workDir '" + directory + "'";
     }
 
-    static String fingerprint(byte[] key) throws IOException {
+    static boolean verifyHostKey(String expected, byte[] key) throws IOException {
         try {
-            return "SHA256:"
+            String fingerprint = "SHA256:"
                     + Base64.getEncoder()
                             .withoutPadding()
                             .encodeToString(MessageDigest.getInstance("SHA-256").digest(key));
+            return fingerprint.equals(expected) || (fingerprint + "=").equals(expected);
         } catch (NoSuchAlgorithmException error) {
             throw new IOException("SHA-256 unavailable", error);
         }
@@ -143,6 +168,12 @@ public final class InstaboxLauncher extends ComputerLauncher {
         if (connection != null) {
             connection.close();
             connection = null;
+        }
+        if (computer.getNode() instanceof InstaboxAgent agent
+                && agent.isUsed()
+                && !agent.isRetiring()
+                && agent.getRetentionStrategy() instanceof InstaboxRetention retention) {
+            retention.failed(computer, agent, "Agent connection lost");
         }
     }
 }

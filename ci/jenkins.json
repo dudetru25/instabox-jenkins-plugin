@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "project": "instabox-jenkins-plugin",
+  "lanes": {
+    "check": {
+      "status": "jenkins/instabox-jenkins-plugin/check",
+      "runner": {
+        "os": "linux",
+        "profile": "small-web"
+      },
+      "execution": "local-first",
+      "pullRequests": "same-repository",
+      "timeoutMinutes": 60,
+      "command": "bash ci/check.sh",
+      "cleanup": "",
+      "artifacts": "target/instabox.hpi,target/instabox.hpi.sha256,target/surefire-reports/*.xml"
+    }
+  }
+}
