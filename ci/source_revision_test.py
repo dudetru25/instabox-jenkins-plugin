@@ -53,8 +53,13 @@ class SourceRevisionTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / ".git").mkdir()
-            with patch.object(source.subprocess, "check_output", return_value=sha + "\n") as git:
+            with patch.object(source.subprocess, "check_output", side_effect=[sha + "\n", b""]) as git:
                 self.assertEqual(sha, source.revision(root, sha))
-                git.assert_called_once_with(["git", "rev-parse", "HEAD"], cwd=root, text=True)
+                git.assert_any_call(["git", "rev-parse", "HEAD"], cwd=root, text=True)
+                git.assert_any_call(["git", "status", "--porcelain"], cwd=root)
+            with patch.object(source.subprocess, "check_output", return_value=sha + "\n"):
                 with self.assertRaises(ValueError):
                     source.revision(root, "2" * 40)
+            with patch.object(source.subprocess, "check_output", side_effect=[sha + "\n", b" M pom.xml\n"]):
+                with self.assertRaisesRegex(ValueError, "source_checkout_dirty"):
+                    source.revision(root, sha)

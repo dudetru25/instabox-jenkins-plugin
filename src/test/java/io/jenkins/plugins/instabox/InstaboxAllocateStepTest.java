@@ -1,5 +1,6 @@
 package io.jenkins.plugins.instabox;
 
+import static io.jenkins.plugins.instabox.InstaboxCloudConfigurationTest.cloudState;
 import static org.junit.Assert.*;
 
 import hudson.ExtensionList;
@@ -27,22 +28,18 @@ public class InstaboxAllocateStepTest {
     public JenkinsRule jenkins = new JenkinsRule();
 
     private InstaboxCloud cloud() {
-        var cloud = new InstaboxCloud(
-                "fixture-step-cloud",
-                "https://provider.invalid",
-                "fixture-credential",
-                "fixture-linux",
-                "ci",
-                "/data/fixture-agent",
-                "java -version",
-                1,
-                8,
-                16384,
-                20,
-                60);
-        cloud.setResizeDiskGiB(200);
+        var cloud = InstaboxCloudConfigurationTest.configuredCloud("fixture-step-cloud");
         jenkins.jenkins.clouds.add(cloud);
         return cloud;
+    }
+
+    private InstaboxAgent occupyCapacity(InstaboxCloud cloud) throws Exception {
+        var planned = cloud.provision(cloudState("fixture-linux"), 1).iterator().next();
+        var holder = (InstaboxAgent) planned.future.get(10, TimeUnit.SECONDS);
+        holder.setRetentionStrategy(RetentionStrategy.NOOP);
+        holder.setLauncher(new hudson.slaves.JNLPLauncher());
+        jenkins.jenkins.addNode(holder);
+        return holder;
     }
 
     private Map<String, Object> configuration() {
@@ -134,6 +131,7 @@ public class InstaboxAllocateStepTest {
                 assert env.INSTABOX_MACHINE_CONFIGURED == null
                 def nodeName = instaboxAllocate()
                 assert nodeName == '%s'
+                assert instaboxAllocate() == nodeName
                 verifyReservation(currentBuild.rawBuild, nodeName)
                 """.formatted(admission.getExpectedNodeName()), false));
         String expectedNodeName = admission.getExpectedNodeName();
@@ -146,29 +144,17 @@ public class InstaboxAllocateStepTest {
         assertEquals(admission.getExpectedNodeName(), admission.getNodeName());
         assertNull(admission.getConfiguration());
 
-        String request = "fixture-profile-capacity";
-        var profile = cloud.getProfiles().getFirst();
-        // The Workflow's allocation was retired even though it never entered a node.
+        // Completion retires the Workflow's actual reservation even without entering a node.
         assertTrue("Timed out waiting for removal of " + expectedNodeName, removal.removed.await(10, TimeUnit.SECONDS));
         assertNull(jenkins.jenkins.getNode(expectedNodeName));
-        String name = cloud.reserveProfileAgent(request, "fixture-linux", workflow, revision);
-        var node = (InstaboxAgent) jenkins.jenkins.getNode(name);
-        String suffix = name.substring("instabox-".length()).replace("-", "").substring(0, 16);
+        var node = removal.agent;
+        String suffix = expectedNodeName
+                .substring("instabox-".length())
+                .replace("-", "")
+                .substring(0, 16);
         assertEquals("instabox-app-fix-issue-45-pr222-issue45-" + suffix, node.getMachineName());
-        assertTrue(node.matchesLaunchSettings(profile));
+        assertTrue(node.matchesLaunchSettings(cloud.getProfiles().getFirst()));
         assertEquals("", node.getLabelString());
-        assertEquals(name, cloud.reserveProfileAgent(request, "fixture-linux", workflow, revision));
-        assertThrows(
-                InstaboxCloud.CapacityUnavailableException.class,
-                () -> cloud.reserveProfileAgent("fixture-next-profile", "fixture-linux", workflow, revision));
-        node.terminate();
-        assertNull(jenkins.jenkins.getNode(name));
-
-        String unicodeName = cloud.reserveProfileAgent(
-                "fixture-unicode-ref", "fixture-linux", workflow.replace("fix/issue-45", "修正"), revision);
-        var unicodeNode = (InstaboxAgent) jenkins.jenkins.getNode(unicodeName);
-        assertTrue(unicodeNode.getMachineName().matches("instabox-app-branch-pr222-[a-f0-9]{16}"));
-        unicodeNode.terminate();
     }
 
     @Test
@@ -202,10 +188,7 @@ public class InstaboxAllocateStepTest {
     @Test
     public void queuedAllocationResumesWhenCapacityIsReleasedAndRetiresItsOneMachine() throws Exception {
         var cloud = cloud();
-        String holderName = cloud.provisionConfiguredAgent("fixture-capacity-holder", configuration());
-        var holder = (InstaboxAgent) jenkins.jenkins.getNode(holderName);
-        holder.setRetentionStrategy(RetentionStrategy.NOOP);
-        holder.setLauncher(new hudson.slaves.JNLPLauncher());
+        var holder = occupyCapacity(cloud);
         var job = jenkins.createProject(WorkflowJob.class, "fixture-resume");
         var action = action(job);
         job.setDefinition(
@@ -222,7 +205,7 @@ public class InstaboxAllocateStepTest {
                 log.indexOf("Waiting for InstaBox cloud capacity"),
                 log.lastIndexOf("Waiting for InstaBox cloud capacity"));
         assertEquals(action.getExpectedNodeName(), action.getNodeName());
-        assertNull(jenkins.jenkins.getNode(holderName));
+        assertNull(jenkins.jenkins.getNode(holder.getNodeName()));
         for (var node : jenkins.jenkins.getNodes()) {
             assertEquals(action.getExpectedNodeName(), node.getNodeName());
             assertTrue(((InstaboxAgent) node).isRetiring());
@@ -230,12 +213,42 @@ public class InstaboxAllocateStepTest {
     }
 
     @Test
+    public void lateCompletionCannotRetireANewBuildUsingTheSameJobNameAndNumber() throws Exception {
+        cloud();
+        String name = "recreated-job";
+        var old = jenkins.createProject(WorkflowJob.class, name);
+        old.setDefinition(new CpsFlowDefinition("return", true));
+        var previous = action(old);
+        var original =
+                jenkins.assertBuildStatusSuccess(old.scheduleBuild2(0, source(previous.getSourceSha()), previous));
+        old.delete();
+
+        var replacement = jenkins.createProject(WorkflowJob.class, name);
+        replacement.setDefinition(new CpsFlowDefinition("instaboxAllocate(); echo 'Allocated again'; sleep 120", true));
+        var current = action(replacement);
+        assertEquals(previous.getExpectedNodeName(), current.getExpectedNodeName());
+        var run = replacement
+                .scheduleBuild2(0, source(current.getSourceSha()), current)
+                .getStartCondition()
+                .get(30, TimeUnit.SECONDS);
+        jenkins.waitForMessage("Allocated again", run);
+        var node = (InstaboxAgent) jenkins.jenkins.getNode(current.getExpectedNodeName());
+        assertNotNull(node);
+        try {
+            previous.retire(original);
+            assertFalse(node.isRetiring());
+            assertSame(node, jenkins.jenkins.getNode(node.getNodeName()));
+            assertEquals("PENDING", run.getAction(InstaboxRunAction.class).getCleanup());
+        } finally {
+            run.doStop();
+            jenkins.assertBuildStatus(Result.ABORTED, jenkins.waitForCompletion(run));
+        }
+    }
+
+    @Test
     public void cancellationWhileCapacityIsFullCreatesNoExtraMachine() throws Exception {
         var cloud = cloud();
-        String holderName = cloud.provisionConfiguredAgent("fixture-capacity-holder", configuration());
-        var holder = (InstaboxAgent) jenkins.jenkins.getNode(holderName);
-        holder.setRetentionStrategy(RetentionStrategy.NOOP);
-        holder.setLauncher(new hudson.slaves.JNLPLauncher());
+        var holder = occupyCapacity(cloud);
         var job = jenkins.createProject(WorkflowJob.class, "fixture-cancel");
         job.setDefinition(new CpsFlowDefinition("instaboxAllocate()", true));
         var action = action(job);
@@ -245,6 +258,13 @@ public class InstaboxAllocateStepTest {
         run.doStop();
         jenkins.assertBuildStatus(Result.ABORTED, jenkins.waitForCompletion(run));
         assertNull(action.getNodeName());
+        var report = run.getAction(InstaboxRunAction.class);
+        assertEquals("ABORTED", report.getResult());
+        assertEquals("NOT_CREATED", report.getCleanup());
+        assertEquals(action.getExpectedNodeName(), report.getNodeName());
+        assertEquals(action.getSourceSha(), report.getSourceSha());
+        assertNull(report.getMachineId());
+        assertFalse(report.isSuccessful());
         assertEquals(java.util.List.of(holder), jenkins.jenkins.getNodes());
         assertFalse(holder.isRetiring());
         holder.terminate();
@@ -254,10 +274,12 @@ public class InstaboxAllocateStepTest {
     public static class ReservedNodeRemoval extends NodeListener {
         private final CountDownLatch removed = new CountDownLatch(1);
         private volatile String nodeName;
+        private InstaboxAgent agent;
 
         @Override
         protected void onDeleted(Node node) {
             if (node.getNodeName().equals(nodeName)) {
+                agent = (InstaboxAgent) node;
                 removed.countDown();
             }
         }

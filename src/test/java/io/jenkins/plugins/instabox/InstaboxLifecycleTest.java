@@ -1,13 +1,25 @@
 package io.jenkins.plugins.instabox;
 
+import static io.jenkins.plugins.instabox.InstaboxCloudConfigurationTest.cloudState;
+import static io.jenkins.plugins.instabox.InstaboxCloudConfigurationTest.configuredCloud;
+import static io.jenkins.plugins.instabox.InstaboxCloudConfigurationTest.linuxProfile;
 import static io.jenkins.plugins.instabox.InstaboxCloudConfigurationTest.profile;
 import static org.junit.Assert.*;
 
 import hudson.model.Label;
+import hudson.model.ParametersAction;
+import hudson.model.ParametersDefinitionProperty;
+import hudson.model.StringParameterDefinition;
+import hudson.model.StringParameterValue;
 import hudson.slaves.RetentionStrategy;
 import java.io.IOException;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
 import jenkins.model.Jenkins;
+import org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition;
+import org.jenkinsci.plugins.workflow.job.WorkflowJob;
+import org.jenkinsci.plugins.workflow.job.WorkflowRun;
 import org.junit.Rule;
 import org.junit.Test;
 import org.jvnet.hudson.test.JenkinsRule;
@@ -16,20 +28,48 @@ public class InstaboxLifecycleTest {
     @Rule
     public JenkinsRule jenkins = new JenkinsRule();
 
+    private static final String SOURCE = "a".repeat(40);
+
     private InstaboxCloud cloud(int limit) {
+        var profile = linuxProfile("universal", "/data/fixture-agent", 2, 4096, 15);
         return new InstaboxCloud(
-                "fixture-cloud",
-                "https://provider.invalid",
-                "fixture-credential",
-                "fixture-linux",
-                "universal",
-                "/data/fixture-agent",
-                "java -version",
-                limit,
-                2,
-                4096,
-                20,
-                15);
+                "fixture-cloud", "https://provider.invalid", "fixture-credential", limit, List.of(profile));
+    }
+
+    private void registerOffline(InstaboxAgent node) throws IOException {
+        node.setRetentionStrategy(RetentionStrategy.NOOP);
+        node.setLauncher(new hudson.slaves.JNLPLauncher());
+        jenkins.jenkins.addNode(node);
+    }
+
+    private InstaboxAgent offlineNode(String name) throws Exception {
+        var cloud = cloud(1);
+        var node = new InstaboxAgent(name, cloud, cloud.getProfiles().getFirst());
+        registerOffline(node);
+        return node;
+    }
+
+    private static InstaboxBuildConfiguration admission(InstaboxCloud cloud, Map<String, ?> configuration) {
+        return new InstaboxBuildConfiguration(cloud.name, "fixture-admission", 1, "SOURCE_SHA", SOURCE, configuration);
+    }
+
+    private WorkflowRun waitingBuild(InstaboxCloud cloud, Map<String, ?> configuration) throws Exception {
+        var job = jenkins.createProject(WorkflowJob.class, "fixture-admission");
+        String workflow = """
+                {"repository":"example/site","branch":"devin/issue-45","pullRequest":123,"sourceSha":"%s"}
+                """.formatted(SOURCE);
+        job.addProperty(new ParametersDefinitionProperty(
+                new StringParameterDefinition("SOURCE_SHA", SOURCE),
+                new StringParameterDefinition("WORKFLOW_CONFIGURATION", workflow)));
+        job.setDefinition(new CpsFlowDefinition("echo 'Ready to allocate'; sleep 120", true));
+        var parameters = new ParametersAction(
+                new StringParameterValue("SOURCE_SHA", SOURCE),
+                new StringParameterValue("WORKFLOW_CONFIGURATION", workflow));
+        var run = job.scheduleBuild2(0, parameters, admission(cloud, configuration))
+                .getStartCondition()
+                .get(30, TimeUnit.SECONDS);
+        jenkins.waitForMessage("Ready to allocate", run);
+        return run;
     }
 
     private InstaboxCloud submitCloudForm(InstaboxCloud cloud) throws Exception {
@@ -42,35 +82,37 @@ public class InstaboxLifecycleTest {
     @Test
     public void provisionHonorsLabelCapAndPendingNodes() throws Exception {
         InstaboxCloud cloud = cloud(2);
-        assertFalse(cloud.canProvision((Label) null));
-        assertTrue(cloud.provision(Label.get("unrelated"), 3).isEmpty());
-        var planned = List.copyOf(cloud.provision(Label.get("fixture-linux"), 3));
+        assertFalse(cloud.canProvision(cloudState(null)));
+        assertTrue(cloud.provision(cloudState("unrelated"), 3).isEmpty());
+        var planned = List.copyOf(cloud.provision(cloudState("fixture-linux"), 3));
         assertEquals(2, planned.size());
-        assertTrue(cloud.provision(Label.get("fixture-linux"), 1).isEmpty());
+        assertTrue(cloud.provision(cloudState("fixture-linux"), 1).isEmpty());
         for (var future : planned) {
             var node = (InstaboxAgent) future.future.get();
-            node.setRetentionStrategy(RetentionStrategy.NOOP);
-            node.setLauncher(new hudson.slaves.JNLPLauncher());
-            jenkins.jenkins.addNode(node);
+            registerOffline(node);
             assertEquals(1, node.getNumExecutors());
         }
-        assertTrue(cloud.provision(Label.get("fixture-linux"), 1).isEmpty());
+        assertTrue(cloud.provision(cloudState("fixture-linux"), 1).isEmpty());
         ((InstaboxAgent) jenkins.jenkins.getNodes().getFirst()).terminate();
-        assertEquals(1, cloud.provision(Label.get("fixture-linux"), 1).size());
+        assertEquals(1, cloud.provision(cloudState("fixture-linux"), 1).size());
+    }
+
+    @Test
+    public void anUnregisteredPlanCannotSendACreateRequest() throws Exception {
+        var cloud = cloud(1);
+        var plan = cloud.provision(cloudState("fixture-linux"), 1).iterator().next();
+        var node = (InstaboxAgent) plan.future.get();
+        var transport = new InstaboxClientTest.RecordingClient();
+        transport.reply(503, "unexpected create");
+        var api = new InstaboxClient(cloud.getEndpoint(), "fixture-credential", transport);
+        assertThrows(IOException.class, () -> node.ensureMachine(api));
+        assertTrue("Jenkins must own the saved request before a POST", transport.requests.isEmpty());
     }
 
     @Test
     public void agentLimitAcceptsFiftyAndCountsPendingAndRetiringAgents() throws Exception {
         assertThrows(IllegalArgumentException.class, () -> cloud(51));
         assertThrows(IllegalArgumentException.class, () -> profile("build", "build", 51));
-        assertThrows(
-                IllegalArgumentException.class,
-                () -> new InstaboxCloud(
-                        "fixture-over",
-                        "https://provider.invalid",
-                        "fixture-credential",
-                        51,
-                        List.of(profile("build", "build", 0))));
         var shared = new InstaboxCloud(
                 "fixture-shared-limit",
                 "https://provider.invalid",
@@ -79,37 +121,31 @@ public class InstaboxLifecycleTest {
                 List.of(profile("build", "build", 50)));
         assertEquals(50, shared.getMaxAgents());
         assertEquals(50, shared.getProfiles().getFirst().getMaxAgents());
-        var legacy = "<io.jenkins.plugins.instabox.InstaboxCloud><name>fixture-legacy</name>"
-                + "<endpoint>https://provider.invalid</endpoint><credentialsId>fixture-credential</credentialsId>"
-                + "<label>fixture-linux</label><template>ci</template><remoteFs>/data/fixture-agent</remoteFs>"
-                + "<initializationCommand>java -version</initializationCommand><maxAgents>LIMIT</maxAgents>"
-                + "<vcpus>2</vcpus><memoryMiB>4096</memoryMiB><diskGiB>20</diskGiB>"
-                + "<maxRunMinutes>15</maxRunMinutes></io.jenkins.plugins.instabox.InstaboxCloud>";
-        assertEquals(50, ((InstaboxCloud) Jenkins.XSTREAM2.fromXML(legacy.replace("LIMIT", "50"))).getMaxAgents());
-        assertThrows(RuntimeException.class, () -> Jenkins.XSTREAM2.fromXML(legacy.replace("LIMIT", "51")));
+        String xml = Jenkins.XSTREAM2.toXML(shared);
+        assertEquals(50, ((InstaboxCloud) Jenkins.XSTREAM2.fromXML(xml)).getMaxAgents());
+        assertThrows(
+                RuntimeException.class, () -> Jenkins.XSTREAM2.fromXML(xml.replace("<maxAgents>50", "<maxAgents>51")));
+        String withoutProfiles = xml.replaceAll("(?s)<profiles[^>]*>.*?</profiles>", "");
+        assertNotEquals(xml, withoutProfiles);
+        assertThrows(RuntimeException.class, () -> Jenkins.XSTREAM2.fromXML(withoutProfiles));
 
         InstaboxCloud cloud = cloud(50);
-        var planned = List.copyOf(cloud.provision(Label.get("fixture-linux"), 51));
+        var planned = List.copyOf(cloud.provision(cloudState("fixture-linux"), 51));
         assertEquals(50, planned.size());
-        assertTrue(cloud.provision(Label.get("fixture-linux"), 1).isEmpty());
+        assertTrue(cloud.provision(cloudState("fixture-linux"), 1).isEmpty());
         var retiring = (InstaboxAgent) planned.getFirst().future.get();
-        retiring.setRetentionStrategy(RetentionStrategy.NOOP);
-        retiring.setLauncher(new hudson.slaves.JNLPLauncher());
-        jenkins.jenkins.addNode(retiring);
+        registerOffline(retiring);
         retiring.requestRetirement();
         // A retiring node keeps its slot until cleanup removes it.
-        assertTrue(cloud.provision(Label.get("fixture-linux"), 1).isEmpty());
+        assertTrue(cloud.provision(cloudState("fixture-linux"), 1).isEmpty());
         retiring.terminate();
         assertNull(jenkins.jenkins.getNode(retiring.getNodeName()));
-        assertEquals(1, cloud.provision(Label.get("fixture-linux"), 2).size());
+        assertEquals(1, cloud.provision(cloudState("fixture-linux"), 2).size());
     }
 
     @Test
     public void creationOperationSurvivesReloadBeforeAgentPreparation() throws Exception {
-        var node = new InstaboxAgent("instabox-fixture-restart", cloud(1));
-        node.setRetentionStrategy(RetentionStrategy.NOOP);
-        node.setLauncher(new hudson.slaves.JNLPLauncher());
-        jenkins.jenkins.addNode(node);
+        var node = offlineNode("instabox-fixture-restart");
         var transport = new InstaboxClientTest.RecordingClient();
         String id = "m_00000000000000000000000000";
         transport.reply(
@@ -124,6 +160,10 @@ public class InstaboxLifecycleTest {
         transport.reply(200, creationOperation(id, "running"));
         transport.reply(200, creationOperation(id, "succeeded"));
         transport.reply(200, machine(id, node.getNodeName()));
+        // A late launcher callback from before reload must leave the operation to the registered node.
+        assertNotSame(node, restored);
+        assertThrows(IOException.class, () -> node.ensureMachine(api));
+        assertEquals(2, transport.requests.size());
         assertEquals(id, restored.ensureMachine(api).id());
         restored.markUsed();
         transport.reply(200, machine(id, node.getNodeName()));
@@ -145,10 +185,7 @@ public class InstaboxLifecycleTest {
 
     @Test
     public void uncertainCreationReplaysTheSameIdempotentRequest() throws Exception {
-        var node = new InstaboxAgent("instabox-fixture-uncertain", cloud(1));
-        node.setRetentionStrategy(RetentionStrategy.NOOP);
-        node.setLauncher(new hudson.slaves.JNLPLauncher());
-        jenkins.jenkins.addNode(node);
+        var node = offlineNode("instabox-fixture-uncertain");
         var transport = new InstaboxClientTest.RecordingClient();
         var api = new InstaboxClient("https://provider.invalid", "fixture-credential", transport);
         transport.reply(503, "unavailable");
@@ -175,10 +212,7 @@ public class InstaboxLifecycleTest {
 
     @Test
     public void failedCleanupKeepsPersistedOwnershipAndRejectsReuse() throws Exception {
-        var node = new InstaboxAgent("instabox-fixture-cleanup", cloud(1));
-        node.setRetentionStrategy(RetentionStrategy.NOOP);
-        node.setLauncher(new hudson.slaves.JNLPLauncher());
-        jenkins.jenkins.addNode(node);
+        var node = offlineNode("instabox-fixture-cleanup");
         var transport = new InstaboxClientTest.RecordingClient();
         transport.reply(
                 202,
@@ -196,10 +230,7 @@ public class InstaboxLifecycleTest {
     @Test
     public void rejectedCreationReleasesTheNodeWithoutInventingAMachine() throws Exception {
         for (int status : List.of(400, 401, 403, 422)) {
-            var node = new InstaboxAgent("instabox-rejected-" + status, cloud(1));
-            node.setRetentionStrategy(RetentionStrategy.NOOP);
-            node.setLauncher(new hudson.slaves.JNLPLauncher());
-            jenkins.jenkins.addNode(node);
+            var node = offlineNode("instabox-rejected-" + status);
             var transport = new InstaboxClientTest.RecordingClient();
             transport.reply(status, "rejected");
             var api = new InstaboxClient("https://provider.invalid", "fixture-credential", transport);
@@ -213,10 +244,7 @@ public class InstaboxLifecycleTest {
     @Test
     public void rejectedReplayPreservesUncertainOwnershipAcrossRestart() throws Exception {
         for (int status : List.of(400, 401, 403, 422)) {
-            var node = new InstaboxAgent("instabox-uncertain-" + status, cloud(1));
-            node.setRetentionStrategy(RetentionStrategy.NOOP);
-            node.setLauncher(new hudson.slaves.JNLPLauncher());
-            jenkins.jenkins.addNode(node);
+            var node = offlineNode("instabox-uncertain-" + status);
             var transport = new InstaboxClientTest.RecordingClient();
             var api = new InstaboxClient("https://provider.invalid", "fixture-credential", transport);
             transport.reply(503, "original creation outcome unknown");
@@ -241,34 +269,22 @@ public class InstaboxLifecycleTest {
 
     @Test
     public void configurationRoundTripPreservesCapacityAndCredentialReference() throws Exception {
-        InstaboxCloud original = new InstaboxCloud(
-                "fixture-cloud",
-                "https://provider.invalid",
-                "fixture-credential",
-                "fixture-linux",
-                "ci@fixture-v1",
-                "/data/fixture-agent",
-                "java -version",
-                2,
-                4,
-                8192,
-                20,
-                15);
-        original.setResizeDiskGiB(100);
-        assertThrows(IllegalArgumentException.class, () -> original.setResizeDiskGiB(20));
+        var profile = linuxProfile("ci@fixture-v1", "/data/fixture-agent", 4, 8192, 15);
+        profile.setResizeDiskGiB(100);
+        assertThrows(IllegalArgumentException.class, () -> profile.setResizeDiskGiB(20));
+        var original = new InstaboxCloud(
+                "fixture-cloud", "https://provider.invalid", "fixture-credential", 2, List.of(profile));
         jenkins.jenkins.clouds.add(original);
         submitCloudForm(original);
         jenkins.jenkins.save();
         jenkins.jenkins.reload();
         var restored = (InstaboxCloud) jenkins.jenkins.getCloud("fixture-cloud");
-        var planned = List.copyOf(restored.provision(Label.get("fixture-linux"), 3));
+        var planned = List.copyOf(restored.provision(cloudState("fixture-linux"), 3));
         assertEquals(2, planned.size());
         assertEquals("fixture-credential", restored.getCredentialsId());
         var node = (InstaboxAgent) planned.getFirst().future.get();
-        node.setRetentionStrategy(RetentionStrategy.NOOP);
-        node.setLauncher(new hudson.slaves.JNLPLauncher());
-        jenkins.jenkins.addNode(node);
-        restored.setResizeDiskGiB(120);
+        registerOffline(node);
+        restored.getProfiles().getFirst().setResizeDiskGiB(120);
         jenkins.jenkins.reload();
         var retained = (InstaboxAgent) jenkins.jenkins.getNode(node.getNodeName());
         assertEquals(100, retained.getResizeDiskGiB());
@@ -298,41 +314,24 @@ public class InstaboxLifecycleTest {
 
     @Test
     public void configuredRequestSurvivesRestartAndReplaysTheSameSnapshotAndSize() throws Exception {
-        var cloud = new InstaboxCloud(
-                "fixture-configured",
-                "https://provider.invalid",
-                "fixture-credential",
-                "fixture-linux",
-                "ci",
-                "/data/fixture-agent",
-                "java -version",
-                1,
-                8,
-                16384,
-                20,
-                60);
-        cloud.setResizeDiskGiB(200);
+        var cloud = configuredCloud("fixture-configured");
         jenkins.jenkins.clouds.add(cloud);
         var configuration = machineConfiguration(200);
-        String source = "a".repeat(40);
-        String workflow = """
-                {"repository":"example/site","branch":"devin/issue-45","pullRequest":123,"sourceSha":"%s"}
-                """.formatted(source);
-        String name = cloud.provisionConfiguredAgent("fixture-admission", configuration, workflow, source);
+        var run = waitingBuild(cloud, configuration);
+        var admission = run.getAction(InstaboxBuildConfiguration.class);
+        String name = admission.allocate(run);
         var node = (InstaboxAgent) jenkins.jenkins.getNode(name);
         node.setRetentionStrategy(RetentionStrategy.NOOP);
         node.setLauncher(new hudson.slaves.JNLPLauncher());
         assertEquals("", node.getLabelString());
         assertTrue(node.getAssignedLabels().contains(Label.get(name)));
         assertFalse(Label.get("fixture-linux").matches(node.getAssignedLabels()));
-        assertEquals(name, cloud.provisionConfiguredAgent("fixture-admission", configuration));
-        assertThrows(
-                IllegalArgumentException.class,
-                () -> cloud.provisionConfiguredAgent("fixture-admission", machineConfiguration(100)));
-        assertThrows(
-                InstaboxCloud.CapacityUnavailableException.class,
-                () -> cloud.provisionConfiguredAgent("fixture-second-admission", configuration));
-        assertTrue(cloud.provision(Label.get("fixture-linux"), 1).isEmpty());
+        assertEquals(name, admission.allocate(run));
+        // A saved snapshot without its admission identity must never become a generic agent.
+        rejectMissingFields(node, "requestId", "ownerId", "ownerTime");
+        var conflict = admission(cloud, machineConfiguration(100));
+        assertThrows(IllegalArgumentException.class, () -> cloud.provisionOwnedAgent(conflict, run));
+        assertTrue(cloud.provision(cloudState("fixture-linux"), 1).isEmpty());
         assertEquals(1, jenkins.jenkins.getNodes().size());
         var transport = new InstaboxClientTest.RecordingClient();
         var api = new InstaboxClient("https://provider.invalid", "fixture-credential", transport);
@@ -340,9 +339,12 @@ public class InstaboxLifecycleTest {
         assertThrows(IOException.class, () -> node.ensureMachine(api));
         jenkins.jenkins.save();
         jenkins.jenkins.reload();
-        var restoredCloud = (InstaboxCloud) jenkins.jenkins.getCloud(cloud.name);
         var restored = (InstaboxAgent) jenkins.jenkins.getNode(name);
-        assertEquals(name, restoredCloud.provisionConfiguredAgent("fixture-admission", configuration));
+        var build = jenkins.jenkins
+                .getItemByFullName(run.getParent().getFullName(), WorkflowJob.class)
+                .getBuildByNumber(run.getNumber());
+        var resumed = build.getAction(InstaboxBuildConfiguration.class);
+        assertEquals(name, resumed.allocate(build));
         assertEquals(200, restored.getResizeDiskGiB());
         String id = "m_00000000000000000000000000";
         transport.reply(
@@ -357,7 +359,7 @@ public class InstaboxLifecycleTest {
                 transport.requests.get(1).headers().firstValue("Idempotency-Key"));
         var body = net.sf.json.JSONObject.fromObject(InstaboxClientTest.readBody(transport.requests.getFirst()));
         assertEquals(configuration.get("snapshotId"), body.getString("snapshotId"));
-        assertEquals(InstaboxCloud.configuredNodeName(cloud.name, "fixture-admission"), name);
+        assertEquals(admission.getExpectedNodeName(), name);
         assertTrue(body.getString("name").matches("instabox-site-devin-issue-45-pr123-issue45-[a-f0-9]{16}"));
         assertEquals(restored.getMachineName(), body.getString("name"));
         assertEquals(
@@ -372,16 +374,14 @@ public class InstaboxLifecycleTest {
         assertEquals(16384, body.getInt("memMiB"));
         assertFalse(body.containsKey("persistentDiskGiB"));
         restored.markUsed();
-        assertThrows(
-                IOException.class, () -> restoredCloud.provisionConfiguredAgent("fixture-admission", configuration));
+        assertThrows(IOException.class, () -> resumed.allocate(build));
+        build.doStop();
+        jenkins.waitForCompletion(build);
     }
 
     @Test
     public void retirementPersistsWhileCreationIsWaitingForTheProvider() throws Exception {
-        var node = new InstaboxAgent("instabox-fixture-cancel-create", cloud(1));
-        node.setRetentionStrategy(RetentionStrategy.NOOP);
-        node.setLauncher(new hudson.slaves.JNLPLauncher());
-        jenkins.jenkins.addNode(node);
+        var node = offlineNode("instabox-fixture-cancel-create");
         var entered = new java.util.concurrent.CountDownLatch(1);
         var release = new java.util.concurrent.CountDownLatch(1);
         var transport = new InstaboxClientTest.RecordingClient() {
@@ -438,18 +438,18 @@ public class InstaboxLifecycleTest {
     @Test
     public void configuredRequestRejectsInvalidAndUnauthorizedInputBeforeAllocatingANode() throws Exception {
         var cloud = cloud(1);
-        cloud.setResizeDiskGiB(200);
+        cloud.getProfiles().getFirst().setResizeDiskGiB(200);
+        jenkins.jenkins.clouds.add(cloud);
         var valid = new java.util.HashMap<String, Object>(machineConfiguration(200));
         valid.put("vcpus", 2);
         valid.put("memoryMiB", 4096);
         for (String field : valid.keySet()) {
             var missing = new java.util.HashMap<String, Object>(valid);
             missing.remove(field);
-            assertThrows(
-                    IllegalArgumentException.class, () -> cloud.provisionConfiguredAgent("fixture-input", missing));
+            assertThrows(IllegalArgumentException.class, () -> admission(cloud, missing));
             var absent = new java.util.HashMap<String, Object>(valid);
             absent.put(field, null);
-            assertThrows(IllegalArgumentException.class, () -> cloud.provisionConfiguredAgent("fixture-input", absent));
+            assertThrows(IllegalArgumentException.class, () -> admission(cloud, absent));
         }
         for (var change : List.<java.util.Map.Entry<String, Object>>of(
                 java.util.Map.entry("schemaVersion", 2), java.util.Map.entry("schemaVersion", "1"),
@@ -461,10 +461,12 @@ public class InstaboxLifecycleTest {
                 java.util.Map.entry("diskGiB", Long.MAX_VALUE), java.util.Map.entry("credentialsId", "other"))) {
             var invalid = new java.util.HashMap<String, Object>(valid);
             invalid.put(change.getKey(), change.getValue());
-            assertThrows(
-                    IllegalArgumentException.class, () -> cloud.provisionConfiguredAgent("fixture-input", invalid));
+            assertThrows(IllegalArgumentException.class, () -> admission(cloud, invalid));
         }
-        assertThrows(IllegalArgumentException.class, () -> cloud.provisionConfiguredAgent("", valid));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> new InstaboxBuildConfiguration(cloud.name, "", 1, "SOURCE_SHA", SOURCE, valid));
+        assertEquals(valid, admission(cloud, valid).getConfiguration());
         assertTrue(jenkins.jenkins.getNodes().isEmpty());
         jenkins.jenkins.setSecurityRealm(jenkins.createDummySecurityRealm());
         jenkins.jenkins.setAuthorizationStrategy(new org.jvnet.hudson.test.MockAuthorizationStrategy()
@@ -474,12 +476,7 @@ public class InstaboxLifecycleTest {
         try (var ignored = hudson.security.ACL.as2(
                 hudson.model.User.getById("fixture-reader", true).impersonate2())) {
             assertThrows(
-                    org.springframework.security.access.AccessDeniedException.class,
-                    () -> cloud.provisionConfiguredAgent("fixture-input", valid));
-            assertThrows(
-                    org.springframework.security.access.AccessDeniedException.class,
-                    () -> new InstaboxBuildConfiguration(
-                            cloud.name, "fixture/check", 1, "SOURCE_SHA", "a".repeat(40), valid));
+                    org.springframework.security.access.AccessDeniedException.class, () -> admission(cloud, valid));
         }
         assertTrue(jenkins.jenkins.getNodes().isEmpty());
     }
@@ -511,9 +508,8 @@ public class InstaboxLifecycleTest {
         var defaults = new InstaboxCloud(
                 "fixture-defaults", "https://provider.invalid", "fixture-credential", 1, List.of(inherited));
         for (var cloud : List.of(multiple, defaults)) {
-            assertThrows(
-                    IllegalArgumentException.class,
-                    () -> cloud.provisionConfiguredAgent("fixture-request", machineConfiguration(20)));
+            jenkins.jenkins.clouds.add(cloud);
+            assertThrows(IllegalArgumentException.class, () -> admission(cloud, machineConfiguration(20)));
         }
         assertTrue(jenkins.jenkins.getNodes().isEmpty());
     }
@@ -527,24 +523,22 @@ public class InstaboxLifecycleTest {
         var configuration = new java.util.HashMap<String, Object>(machineConfiguration(20));
         configuration.put("vcpus", 2);
         configuration.put("memoryMiB", 4096);
-        var pending = List.copyOf(cloud.provision(Label.get("build"), 1));
+        var run = waitingBuild(cloud, configuration);
+        var admission = run.getAction(InstaboxBuildConfiguration.class);
+        var pending = List.copyOf(cloud.provision(cloudState("build"), 1));
         assertEquals(1, pending.size());
-        assertThrows(
-                InstaboxCloud.CapacityUnavailableException.class,
-                () -> cloud.provisionConfiguredAgent("fixture-request", configuration));
+        assertThrows(InstaboxCloud.CapacityUnavailableException.class, () -> admission.allocate(run));
         // Persisting the pending allocation must not free a profile slot.
         var node = (InstaboxAgent) pending.getFirst().future.get();
-        node.setRetentionStrategy(RetentionStrategy.NOOP);
-        node.setLauncher(new hudson.slaves.JNLPLauncher());
-        jenkins.jenkins.addNode(node);
-        assertThrows(
-                InstaboxCloud.CapacityUnavailableException.class,
-                () -> cloud.provisionConfiguredAgent("fixture-request", configuration));
+        registerOffline(node);
+        assertThrows(InstaboxCloud.CapacityUnavailableException.class, () -> admission.allocate(run));
         cloud.recordConfigurationFailure(node, "initialization command");
         node.terminate();
-        assertThrows(IOException.class, () -> cloud.provisionConfiguredAgent("fixture-request", configuration));
+        assertThrows(IOException.class, () -> admission.allocate(run));
         assertTrue(jenkins.jenkins.getNodes().isEmpty());
-        assertTrue(cloud.provision(Label.get("build"), 1).isEmpty());
+        assertTrue(cloud.provision(cloudState("build"), 1).isEmpty());
+        run.doStop();
+        jenkins.waitForCompletion(run);
     }
 
     @Test
@@ -557,18 +551,20 @@ public class InstaboxLifecycleTest {
                 List.of(
                         profile("build", "cloud instabox linux android-build small", 1),
                         profile("device", "cloud instabox android-device medium", 0)));
-        assertFalse(cloud.canProvision(Label.get("android-build && homelab")));
-        assertFalse(cloud.canProvision(Label.get("ios-build && cloud")));
-        var builds = List.copyOf(cloud.provision(Label.get("android-build && (cloud || homelab)"), 3));
+        assertFalse(cloud.canProvision(cloudState("android-build && homelab")));
+        assertFalse(cloud.canProvision(cloudState("ios-build && cloud")));
+        var builds = List.copyOf(cloud.provision(cloudState("android-build && (cloud || homelab)"), 3));
         assertEquals(1, builds.size());
         var build = (InstaboxAgent) builds.getFirst().future.get();
         assertTrue(Label.get("android-build && cloud && !homelab").matches(build.getAssignedLabels()));
         assertEquals("build", build.getProfileName());
         // The first matching profile is full. A broad expression must not spill into the device profile.
-        assertTrue(cloud.provision(Label.get("cloud"), 1).isEmpty());
-        assertEquals(1, cloud.provision(Label.get("android-device && cloud"), 3).size());
-        assertTrue(cloud.provision(Label.get("android-device && cloud"), 1).isEmpty());
+        assertTrue(cloud.provision(cloudState("cloud"), 1).isEmpty());
+        assertEquals(
+                1, cloud.provision(cloudState("android-device && cloud"), 3).size());
+        assertTrue(cloud.provision(cloudState("android-device && cloud"), 1).isEmpty());
         assertEquals("/work/fixture-agent", build.getRemoteFS());
+        registerOffline(build);
         assertFalse(build.runtimeExpired(Long.MAX_VALUE));
         build.markConnected();
         assertTrue(build.runtimeExpired(Long.MAX_VALUE));
@@ -594,14 +590,13 @@ public class InstaboxLifecycleTest {
         jenkins.jenkins.reload();
         var restored = (InstaboxCloud) jenkins.jenkins.getCloud(submitted.name);
         assertEquals(2, restored.getProfiles().size());
-        var build = (InstaboxAgent) restored.provision(Label.get("cloud && android-build"), 1)
+        var build = (InstaboxAgent) restored.provision(cloudState("cloud && android-build"), 1)
                 .iterator()
                 .next()
                 .future
                 .get();
         assertEquals(100, build.getResizeDiskGiB());
         assertEquals(0, restored.getProfiles().get(1).getResizeDiskGiB());
-        assertThrows(IllegalStateException.class, restored::getResizeDiskGiB);
         assertEquals(
                 "mkdir -p '/work/fixture-agent' '/work/fixture-tmp' && chmod 700 '/work/fixture-agent' '/work/fixture-tmp'",
                 InstaboxLauncher.prepareCommand(build));
@@ -622,9 +617,7 @@ public class InstaboxLifecycleTest {
         jenkins.jenkins.clouds.add(cloud);
         var node = new InstaboxAgent(
                 "instabox-fixture-rejected", cloud, cloud.getProfiles().getFirst());
-        node.setRetentionStrategy(RetentionStrategy.NOOP);
-        node.setLauncher(new hudson.slaves.JNLPLauncher());
-        jenkins.jenkins.addNode(node);
+        registerOffline(node);
         var transport = new InstaboxClientTest.RecordingClient();
         transport.reply(403, "private provider response");
         assertThrows(
@@ -632,18 +625,15 @@ public class InstaboxLifecycleTest {
                 () -> node.ensureMachine(
                         new InstaboxClient("https://provider.invalid", "fixture-credential", transport)));
         node.terminate();
-        assertTrue(cloud.provision(Label.get("android-build"), 1).isEmpty());
-        assertEquals(1, cloud.provision(Label.get("android-device"), 1).size());
+        assertTrue(cloud.provision(cloudState("android-build"), 1).isEmpty());
+        assertEquals(1, cloud.provision(cloudState("android-device"), 1).size());
         assertTrue(cloud.getProvisioningProblem().contains("HTTP 403"));
         assertFalse(cloud.getProvisioningProblem().contains("private provider response"));
     }
 
     @Test
     public void rejectionAfterUncertainCreationRetainsOwnership() throws Exception {
-        var node = new InstaboxAgent("instabox-fixture-uncertain-auth", cloud(1));
-        node.setRetentionStrategy(RetentionStrategy.NOOP);
-        node.setLauncher(new hudson.slaves.JNLPLauncher());
-        jenkins.jenkins.addNode(node);
+        var node = offlineNode("instabox-fixture-uncertain-auth");
         var transport = new InstaboxClientTest.RecordingClient();
         var api = new InstaboxClient("https://provider.invalid", "fixture-credential", transport);
         transport.reply(503, "unknown outcome");
@@ -665,20 +655,18 @@ public class InstaboxLifecycleTest {
         jenkins.jenkins.clouds.add(cloud);
         var node = new InstaboxAgent(
                 "instabox-fixture-preparation", cloud, cloud.getProfiles().getFirst());
-        node.setRetentionStrategy(RetentionStrategy.NOOP);
-        node.setLauncher(new hudson.slaves.JNLPLauncher());
-        jenkins.jenkins.addNode(node);
+        registerOffline(node);
         cloud.recordConfigurationFailure(node, "initialization command");
-        assertTrue(cloud.provision(Label.get("android-build"), 1).isEmpty());
+        assertTrue(cloud.provision(cloudState("android-build"), 1).isEmpty());
         // A concurrent launch succeeding or reporting a transient error must not lift the block.
         cloud.clearFailure("build");
         cloud.recordLaunchFailure("build", "SSH connection");
-        assertTrue(cloud.provision(Label.get("android-build"), 1).isEmpty());
+        assertTrue(cloud.provision(cloudState("android-build"), 1).isEmpty());
         assertTrue(cloud.getProvisioningProblem().contains("automatic provisioning stopped"));
-        assertEquals(1, cloud.provision(Label.get("android-device"), 1).size());
+        assertEquals(1, cloud.provision(cloudState("android-device"), 1).size());
         var replacement = submitCloudForm(cloud);
         assertEquals("", replacement.getProvisioningProblem());
-        assertEquals(1, replacement.provision(Label.get("android-build"), 1).size());
+        assertEquals(1, replacement.provision(cloudState("android-build"), 1).size());
         var correctedProfile = new InstaboxProfile(
                 "build",
                 "cloud android-build",
@@ -697,118 +685,27 @@ public class InstaboxLifecycleTest {
                 cloud.name, cloud.getEndpoint(), cloud.getCredentialsId(), 2, List.of(correctedProfile));
         corrected.recordConfigurationFailure(node, "initialization command");
         assertEquals("", corrected.getProvisioningProblem());
-        assertEquals(1, corrected.provision(Label.get("android-build"), 1).size());
+        assertEquals(1, corrected.provision(cloudState("android-build"), 1).size());
     }
 
     @Test
-    public void legacyCloudXmlMigratesWithoutChangingItsLabelOrCapacity() throws Exception {
-        var xml = "<io.jenkins.plugins.instabox.InstaboxCloud><name>fixture-legacy</name>"
-                + "<endpoint>https://provider.invalid</endpoint><credentialsId>fixture-credential</credentialsId>"
-                + "<label>fixture-linux</label><template>ci</template><remoteFs>/data/fixture-agent</remoteFs>"
-                + "<initializationCommand>java -version</initializationCommand><maxAgents>2</maxAgents>"
-                + "<vcpus>2</vcpus><memoryMiB>4096</memoryMiB><diskGiB>20</diskGiB>"
-                + "<maxRunMinutes>15</maxRunMinutes><resizeDiskGiB>100</resizeDiskGiB>"
-                + "</io.jenkins.plugins.instabox.InstaboxCloud>";
-        var restored = (InstaboxCloud) Jenkins.XSTREAM2.fromXML(xml);
-        assertEquals("fixture-linux", restored.getProfiles().getFirst().getLabels());
-        assertEquals("fixture-credential", restored.getCredentialsId());
-        assertEquals(2, restored.provision(Label.get("fixture-linux"), 3).size());
-        var readback = (InstaboxCloud) Jenkins.XSTREAM2.fromXML(Jenkins.XSTREAM2.toXML(restored));
-        assertEquals("fixture-linux", readback.getLabel());
-        assertEquals("ci", readback.getTemplate());
-        assertEquals("/data/fixture-agent", readback.getRemoteFs());
-        assertEquals("java -version", readback.getInitializationCommand());
-        assertEquals(2, readback.getVcpus());
-        assertEquals(4096, readback.getMemoryMiB());
-        assertEquals(20, readback.getDiskGiB());
-        assertEquals(15, readback.getMaxRunMinutes());
-        assertEquals(100, readback.getResizeDiskGiB());
-        var replacement = new InstaboxCloud(
-                readback.name,
-                readback.getEndpoint(),
-                readback.getCredentialsId(),
-                readback.getLabel(),
-                readback.getTemplate(),
-                readback.getRemoteFs(),
-                readback.getInitializationCommand(),
-                readback.getMaxAgents(),
-                readback.getVcpus(),
-                readback.getMemoryMiB(),
-                readback.getDiskGiB(),
-                readback.getMaxRunMinutes());
-        replacement.setResizeDiskGiB(readback.getResizeDiskGiB());
-        assertEquals("fixture-linux", replacement.getProfiles().getFirst().getLabels());
-        jenkins.jenkins.clouds.add(replacement);
-        var submitted = submitCloudForm(replacement);
-        assertEquals(20, submitted.getDiskGiB());
-        assertEquals("fixture-linux", submitted.getLabel());
-        assertEquals(100, submitted.getResizeDiskGiB());
-        var canonical =
-                (InstaboxCloud) Jenkins.XSTREAM2.fromXML(xml.replace("/data/fixture-agent", "/data//fixture-agent/"));
-        assertEquals("/data/fixture-agent", canonical.getRemoteFs());
-        assertEquals(
-                "/data/fixture-agent/tmp", canonical.getProfiles().getFirst().getTempDirectory());
-        assertThrows(
-                IllegalArgumentException.class,
-                () -> new InstaboxCloud(
-                        readback.name,
-                        readback.getEndpoint(),
-                        readback.getCredentialsId(),
-                        readback.getLabel(),
-                        readback.getTemplate(),
-                        readback.getRemoteFs(),
-                        readback.getInitializationCommand(),
-                        readback.getMaxAgents(),
-                        readback.getVcpus(),
-                        readback.getMemoryMiB(),
-                        40,
-                        readback.getMaxRunMinutes()));
-    }
-
-    @Test
-    public void legacyUncertainNodeReplaysTheOriginalBodyAfterUpgrade() throws Exception {
-        var node = new InstaboxAgent("instabox-fixture-upgrade", cloud(1));
-        node.setRetentionStrategy(RetentionStrategy.NOOP);
-        node.setLauncher(new hudson.slaves.JNLPLauncher());
-        jenkins.jenkins.addNode(node);
+    public void restartRequiresTheSavedProfileAndCreationIdentity() throws Exception {
+        var node = offlineNode("instabox-fixture-restart");
         var transport = new InstaboxClientTest.RecordingClient();
-        var api = new InstaboxClient("https://provider.invalid", "fixture-credential", transport);
         transport.reply(503, "unknown outcome");
+        var api = new InstaboxClient("https://provider.invalid", "fixture-credential", transport);
         assertThrows(IOException.class, () -> node.ensureMachine(api));
-        String xml = Jenkins.XSTREAM2.toXML(node).replace("<diskGiB>0</diskGiB>", "<diskGiB>20</diskGiB>");
-        xml = xml.replace("<remoteFS>/data/fixture-agent</remoteFS>", "<remoteFS>/data//fixture-agent/</remoteFS>");
-        for (String field : List.of(
-                "profileName",
-                "tempDirectory",
-                "javaExecutable",
-                "provisioningTimeoutMinutes",
-                "bootstrapTimeoutSeconds",
-                "createRequest",
-                "connectedAt")) {
-            xml = xml.replaceAll("(?s)<" + field + ">.*?</" + field + ">", "");
+        rejectMissingFields(node, "profileName", "machineName", "createRequest");
+        assertEquals(1, transport.requests.size());
+    }
+
+    private static void rejectMissingFields(InstaboxAgent node, String... fields) {
+        String xml = Jenkins.XSTREAM2.toXML(node);
+        for (String field : fields) {
+            String missing = xml.replaceAll("(?s)<" + field + ">.*?</" + field + ">", "");
+            assertNotEquals(xml, missing);
+            assertThrows(field, RuntimeException.class, () -> Jenkins.XSTREAM2.fromXML(missing));
         }
-        var restored = (InstaboxAgent) Jenkins.XSTREAM2.fromXML(xml);
-        String id = "m_00000000000000000000000000";
-        transport.reply(
-                202, "{\"machineId\":\"" + id + "\",\"id\":\"op_00000000000000000000000000\",\"type\":\"create\"}");
-        transport.reply(200, creationOperation(id, "succeeded"));
-        restored.ensureMachine(api);
-        assertEquals("legacy", restored.getProfileName());
-        assertTrue(InstaboxLauncher.prepareCommand(restored)
-                .startsWith("mkdir -p '/data/fixture-agent' '/data/fixture-agent/tmp'"));
-        var body = net.sf.json.JSONObject.fromObject(InstaboxClientTest.readBody(transport.requests.get(1)));
-        assertEquals(20, body.getInt("persistentDiskGiB"));
-        assertEquals(300, body.getInt("autoSuspendAfterSeconds"));
-        assertEquals(15, body.getInt("maxRunMinutes"));
-        assertEquals(1800, body.getInt("deleteAfterSeconds"));
-        assertEquals(
-                node.getNodeName(),
-                transport
-                        .requests
-                        .get(1)
-                        .headers()
-                        .firstValue("Idempotency-Key")
-                        .orElseThrow());
     }
 
     private static String creationOperation(String machineId, String state) {

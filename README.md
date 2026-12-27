@@ -42,7 +42,7 @@ Each profile defines:
 | Template | Provider template ID, optionally pinned as `id@version`. |
 | vCPUs and memory | Use an allowed pair, such as 2 and 4096 MiB, or 0 and 0 for provider defaults. |
 | Disk growth | Optional size above the included 20 GiB disk, applied before initialization. Zero keeps the included disk. |
-| Agent and temporary directories | Dedicated absolute POSIX paths on writable storage. |
+| Agent and temporary directories | Dedicated writable absolute paths. Use drive paths for Windows and POSIX paths for Linux. |
 | Java and initialization command | Prepare Java 21 or newer and select its executable. Keep credentials out of initialization. |
 | Timeouts and limits | Bound provisioning, bootstrap, runtime, and optional per-profile capacity. |
 
@@ -70,10 +70,26 @@ pipeline {
 }
 ```
 
-Create separate profiles for Linux compilation and Android device testing.
-Transfer outputs between stages with `stash` or archived artifacts. Each allocation
-gets a fresh machine. Mac and iOS builds require a provider template and compatible
-agent APIs. They are not verified by this plugin's Linux build checks.
+Use separate profiles for each build capability. Each allocation gets one
+machine. Archive outputs and test reports inside the `node` block, including on
+failure. Use `stash` for transfers between stages. Route macOS and iOS through
+the separate CI action. This plugin does not acquire Mac leases.
+
+### Windows agents
+
+Use the [Windows Server 2025 template](https://instabox.sh/docs/machines/windows)
+with ID `windows` or a pinned version. Select provider defaults or 4, 8 or 16
+vCPUs with 2 GiB of memory per vCPU. Use a dedicated directory such as
+`C:\Jenkins Work` and a separate temporary directory such as `C:\Jenkins Temp`.
+Choose `java` on PATH or the absolute path to `java.exe`.
+
+The administrator's initialization command runs in noninteractive PowerShell.
+Use it to install or verify the job's tools. The launcher checks the OS, Git,
+Java 21 or newer and write access before starting Jenkins over Git Bash.
+Use `bat` or `powershell` in the Pipeline. Keep signing material out of images
+and initialization commands. Headless SSH workers cannot run interactive
+desktop jobs. Qualify Android SDK and device profiles separately before assigning
+those labels.
 
 For optional homelab overflow, request `linux-build && (homelab || instabox)`.
 Use `linux-build && instabox` for InstaBox only. Jenkins controls scheduling.
@@ -82,17 +98,12 @@ priority, or shared CPU and memory budgets.
 
 ## Per-request machine configuration
 
-The repo CI action passes one machine configuration through trusted Jenkins
-admission. Admission attaches an `InstaboxBuildConfiguration` action bound to the
-exact job, build number and source revision. The shared Pipeline uses
-`node(instaboxAllocate())` when that action is present. The native step needs no
-script approvals and waits for cloud capacity without holding a build executor.
-No additional cloud profile is required for each CPU, memory or storage combination.
-
-The administrator-only `InstaboxCloud.provisionConfiguredAgent(requestId, configuration)`
-method remains available for trusted integrations. Repository Pipelines use the
-native step, which takes its settings from the admitted build action rather than
-Pipeline arguments or build parameters.
+A repository can request one machine configuration through trusted Jenkins
+admission. An administrator attaches an `InstaboxBuildConfiguration` action bound
+to the exact job, build number and source revision. The shared Pipeline uses
+`node(instaboxAllocate())`. The step takes machine settings only from the
+admitted action. It needs no script approvals and waits for capacity without
+holding a build executor.
 
 The configuration is a map with exactly these fields:
 
@@ -104,14 +115,10 @@ The configuration is a map with exactly these fields:
 | `memoryMiB` | Integer | Requested machine memory in MiB |
 | `diskGiB` | Integer | Target persistent disk size in GiB |
 
-The reusable repo CI workflow accepts this map as its JSON `machine` input. Its
-version-2 request contains both the machine map and exact source SHA. The site's
-admission adapter owns repository authorization, request deduplication, and the
-saved reporter contract. It verifies the actual build action and allocated node
-before reporting success. The plugin does not parse project recipes or receive
-provider credentials from repo workflows. Plugin installation alone does not
-upgrade an existing action or ingress contract. Legacy requests retain their
-configured-label path.
+The site admission adapter owns repository authorization, request deduplication
+and final status reporting. It must verify the approved revision, the assigned
+node and the build report before reporting success. The plugin keeps provider
+credentials on the controller.
 
 Per-request admission requires a cloud with exactly one profile and explicit CPU
 and memory values. That profile supplies launch settings and the CPU, memory and
@@ -157,15 +164,20 @@ retain ownership. Failed cleanup keeps the node for reconciliation. Provider exp
 adds a bound if the controller is lost. Active Pipeline resumption on used agents
 is not supported.
 
-The [package workflow](.github/workflows/package.yml) collects the primary Jenkins
-check's exact-source HPI as a downloadable artifact. Automatic collection requires
-a trusted successful status for the current default-branch head. A manual run
-can observe the primary check or explicitly request a standard Jenkins build, and
-can also create a prerelease with the HPI and checksum. Configure the bindings in
-[CONTRIBUTING.md](CONTRIBUTING.md) before enabling this route. Sites can opt into
-read-only observation through a separate configuration flag. The standard job
-needs no homelab service.
+The build page and Jenkins run API expose one `InstaboxRunAction` per allocation.
+It identifies the run, node, admitted SHA, machine and provider operations.
+The native result remains unset until the run finishes. Cleanup stays `PENDING`
+until Jenkins confirms `DELETED` or proves that no machine was created
+(`NOT_CREATED`). The report succeeds only after successful execution and
+verified deletion. A stopped machine or a missing lookup alone cannot pass.
+Keep the job name and folder stable. Moving or renaming a job changes its run
+IDs and can break pending cleanup reports and saved results after a reload.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for build commands, migration, and failure handling.
+The [Jenkinsfile](Jenkinsfile) verifies an approved `SOURCE_SHA` and archives
+`target/instabox.hpi`, its SHA-256 checksum and test reports. The separate
+[prerelease job](ci/prerelease.groovy) checks a numbered successful build.
+Publication requires explicit authorization.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for build commands, upgrade requirements and failure handling.
 This is an independent project, not an official Jenkins or InstaBox product.
 No open-source license has been selected. Select a license before public release.

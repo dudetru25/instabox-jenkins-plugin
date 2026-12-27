@@ -71,7 +71,7 @@ public class InstaboxClientTest {
                     "{\"id\":\"" + machine.creationOperationId() + "\",\"machineId\":\"" + ID
                             + "\",\"type\":\"create\",\"state\":\"" + state + "\"}");
         }
-        client(transport).awaitCreation(machine.creationOperationId(), ID);
+        client(transport).awaitCreation(machine.creationOperationId(), ID, System.currentTimeMillis() + 30_000);
         assertEquals(4, transport.requests.size());
         assertTrue(transport.requests.subList(1, 4).stream()
                 .allMatch(value -> value.method().equals("GET")
@@ -93,7 +93,9 @@ public class InstaboxClientTest {
                 valid.replace("\"succeeded\"", "null"))) {
             var transport = new RecordingClient();
             transport.reply(200, invalid);
-            assertThrows(IOException.class, () -> client(transport).awaitCreation(operationId, ID));
+            assertThrows(
+                    IOException.class,
+                    () -> client(transport).awaitCreation(operationId, ID, System.currentTimeMillis() + 30_000));
             assertEquals(1, transport.requests.size());
         }
     }
@@ -252,19 +254,21 @@ public class InstaboxClientTest {
     public void deletionChecksOwnershipAndSendsExplicitConfirmation() throws Exception {
         RecordingClient mismatch = new RecordingClient();
         mismatch.reply(200, machine(ID, "another-owner"));
-        assertThrows(IOException.class, () -> client(mismatch).deleteOwned(ID, "fixture-agent"));
+        assertThrows(IOException.class, () -> client(mismatch).ownedMachine(ID, "fixture-agent"));
         assertEquals(1, mismatch.requests.size());
 
         RecordingClient creating = new RecordingClient();
         creating.reply(
                 200, machine(ID, "fixture-agent").replace("running", "creating").replace("true", "false"));
-        assertThrows(IOException.class, () -> client(creating).deleteOwned(ID, "fixture-agent"));
+        assertThrows(IOException.class, () -> client(creating).ownedMachine(ID, "fixture-agent"));
         assertEquals(1, creating.requests.size());
 
         RecordingClient owned = new RecordingClient();
         owned.reply(200, machine(ID, "fixture-agent"));
-        owned.reply(202, "{\"machineId\":\"" + ID + "\",\"type\":\"delete\"}");
-        client(owned).deleteOwned(ID, "fixture-agent");
+        owned.reply(202, "{\"machineId\":\"" + ID + "\",\"id\":\"op_11111111111111111111111111\",\"type\":\"delete\"}");
+        var api = client(owned);
+        var machine = api.ownedMachine(ID, "fixture-agent").orElseThrow();
+        assertEquals("op_11111111111111111111111111", api.requestDeletion(machine.id(), null));
         HttpRequest deletion = owned.requests.get(1);
         assertEquals("DELETE", deletion.method());
         assertEquals(ID, deletion.headers().firstValue("X-Confirm-Delete").orElseThrow());
@@ -273,8 +277,53 @@ public class InstaboxClientTest {
 
         RecordingClient absent = new RecordingClient();
         absent.reply(404, "");
-        client(absent).deleteOwned(ID, "fixture-agent");
+        assertTrue(client(absent).ownedMachine(ID, "fixture-agent").isEmpty());
         assertEquals(1, absent.requests.size());
+
+        for (String invalid : List.of(
+                "{}",
+                "{\"machineId\":\"" + ID + "\",\"type\":\"delete\"}",
+                "{\"machineId\":\"" + ID + "\",\"id\":\"bad\",\"type\":\"delete\"}",
+                "{\"machineId\":\"" + OTHER_ID + "\",\"id\":\"op_11111111111111111111111111\",\"type\":\"delete\"}")) {
+            var transport = new RecordingClient();
+            transport.reply(202, invalid);
+            assertThrows(IOException.class, () -> client(transport).requestDeletion(ID, null));
+            assertEquals(1, transport.requests.size());
+        }
+    }
+
+    @Test
+    public void deletionRequiresTheMatchedOperationAndNeverTreatsAMissAsSuccess() throws Exception {
+        String operation = "op_11111111111111111111111111";
+        String response = "{\"id\":\"" + operation + "\",\"machineId\":\"" + ID
+                + "\",\"type\":\"delete\",\"state\":\"succeeded\"}";
+        for (String invalid : List.of(
+                "{}",
+                response.replace(ID, OTHER_ID),
+                response.replace("delete", "create"),
+                response.replace(operation, "op_00000000000000000000000000"),
+                response.replace("succeeded", "stopped"),
+                response.replace("\"succeeded\"", "null"))) {
+            var transport = new RecordingClient();
+            transport.reply(200, invalid);
+            assertThrows(IOException.class, () -> client(transport).deletionState(operation, ID));
+            assertEquals(1, transport.requests.size());
+        }
+        var transport = new RecordingClient();
+        var api = client(transport);
+        transport.reply(404, "");
+        assertThrows(InstaboxClient.ApiException.class, () -> api.deletionState(operation, ID));
+        for (String state : List.of("queued", "running")) {
+            transport.reply(200, response.replace("succeeded", state));
+            assertEquals(InstaboxClient.OperationState.PENDING, api.deletionState(operation, ID));
+        }
+        transport.reply(200, response.replace("succeeded", "failed"));
+        assertEquals(InstaboxClient.OperationState.FAILED, api.deletionState(operation, ID));
+        transport.reply(200, response);
+        assertEquals(InstaboxClient.OperationState.SUCCEEDED, api.deletionState(operation, ID));
+        assertTrue(transport.requests.stream()
+                .allMatch(request -> request.method().equals("GET")
+                        && request.uri().toString().equals(ENDPOINT + "/v1/operations/" + operation + "?wait=25s")));
     }
 
     @Test
@@ -305,6 +354,18 @@ public class InstaboxClientTest {
             assertNull(error.getCause());
             assertEquals(1, transport.requests.size());
         }
+    }
+
+    @Test
+    public void sshGatewayAcceptsOnlyThePinnedKeyWithEitherValidPaddingForm() throws Exception {
+        byte[] key = "fixture-ssh-host-key".getBytes(StandardCharsets.US_ASCII);
+        String fingerprint = "SHA256:cF3ViNKmHCLCzgaLYujJzCQ8aUzuWxpHgKAJCFim86w";
+        assertTrue(InstaboxLauncher.verifyHostKey(fingerprint, key));
+        assertTrue(InstaboxLauncher.verifyHostKey(fingerprint + "=", key));
+        assertFalse(InstaboxLauncher.verifyHostKey(fingerprint + "==", key));
+        key[0]++;
+        assertFalse(InstaboxLauncher.verifyHostKey(fingerprint, key));
+        assertFalse(InstaboxLauncher.verifyHostKey(fingerprint + "=", key));
     }
 
     @Test
