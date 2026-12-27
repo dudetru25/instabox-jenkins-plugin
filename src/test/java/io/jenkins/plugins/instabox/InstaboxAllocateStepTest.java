@@ -200,6 +200,36 @@ public class InstaboxAllocateStepTest {
     }
 
     @Test
+    public void queuedAllocationResumesWhenCapacityIsReleasedAndRetiresItsOneMachine() throws Exception {
+        var cloud = cloud();
+        String holderName = cloud.provisionConfiguredAgent("fixture-capacity-holder", configuration());
+        var holder = (InstaboxAgent) jenkins.jenkins.getNode(holderName);
+        holder.setRetentionStrategy(RetentionStrategy.NOOP);
+        holder.setLauncher(new hudson.slaves.JNLPLauncher());
+        var job = jenkins.createProject(WorkflowJob.class, "fixture-resume");
+        var action = action(job);
+        job.setDefinition(
+                new CpsFlowDefinition("assert instaboxAllocate() == '" + action.getExpectedNodeName() + "'", true));
+        var future = job.scheduleBuild2(0, source("a".repeat(40)), action);
+        var run = future.getStartCondition().get(30, java.util.concurrent.TimeUnit.SECONDS);
+        jenkins.waitForMessage("Waiting for InstaBox cloud capacity", run);
+        assertNull(action.getNodeName());
+        // The holder never requested a provider machine, so release needs no provider call.
+        holder.terminate();
+        jenkins.assertBuildStatusSuccess(jenkins.waitForCompletion(run));
+        String log = JenkinsRule.getLog(run);
+        assertEquals(
+                log.indexOf("Waiting for InstaBox cloud capacity"),
+                log.lastIndexOf("Waiting for InstaBox cloud capacity"));
+        assertEquals(action.getExpectedNodeName(), action.getNodeName());
+        assertNull(jenkins.jenkins.getNode(holderName));
+        for (var node : jenkins.jenkins.getNodes()) {
+            assertEquals(action.getExpectedNodeName(), node.getNodeName());
+            assertTrue(((InstaboxAgent) node).isRetiring());
+        }
+    }
+
+    @Test
     public void cancellationWhileCapacityIsFullCreatesNoExtraMachine() throws Exception {
         var cloud = cloud();
         String holderName = cloud.provisionConfiguredAgent("fixture-capacity-holder", configuration());
