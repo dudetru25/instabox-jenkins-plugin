@@ -86,7 +86,7 @@ public final class InstaboxBuildConfiguration extends InvisibleAction implements
         this.profileLabel = profileLabel;
         this.configuration = profileLabel == null ? InstaboxMachineConfiguration.fromMap(configuration) : null;
         if (profileLabel == null) {
-            cloud.validateConfiguration(this.configuration);
+            cloud.profileForConfiguration(this.configuration);
         } else {
             cloud.profileForReservation(profileLabel);
         }
@@ -95,13 +95,20 @@ public final class InstaboxBuildConfiguration extends InvisibleAction implements
         this.sourceParameter = sourceParameter;
         this.sourceSha = sourceSha;
         workflowConfiguration = admittedWorkflowConfiguration(jobName);
-        if (profileLabel != null) {
-            String node = getExpectedNodeName();
-            if (InstaboxMachineName.forBuild(node, workflowConfiguration, sourceSha)
-                    .equals(node)) {
-                throw new IllegalArgumentException("A profile reservation requires an admitted machine name");
-            }
+        if (profileLabel != null) machineName();
+    }
+
+    String machineName() {
+        String node = getExpectedNodeName();
+        String machine = InstaboxMachineName.forBuild(node, workflowConfiguration, sourceSha);
+        if (profileLabel != null && machine.equals(node)) {
+            throw new IllegalArgumentException("A profile reservation requires an admitted machine name");
         }
+        return machine;
+    }
+
+    InstaboxMachineConfiguration machineConfiguration() {
+        return configuration;
     }
 
     /** Bind the trusted job default at admission. The Pipeline cannot replace it at allocation. */
@@ -152,8 +159,8 @@ public final class InstaboxBuildConfiguration extends InvisibleAction implements
         return nodeName;
     }
 
-    public synchronized String getExpectedNodeName() {
-        return InstaboxCloud.configuredNodeName(cloudName, requestId());
+    public String getExpectedNodeName() {
+        return "instabox-" + UUID.nameUUIDFromBytes((cloudName + ":" + requestId()).getBytes(StandardCharsets.UTF_8));
     }
 
     @Override
@@ -166,7 +173,7 @@ public final class InstaboxBuildConfiguration extends InvisibleAction implements
         onAttached(run);
     }
 
-    private String requestId() {
+    String requestId() {
         return "build-" + UUID.nameUUIDFromBytes(buildId.getBytes(StandardCharsets.UTF_8));
     }
 
@@ -198,8 +205,7 @@ public final class InstaboxBuildConfiguration extends InvisibleAction implements
         }
         // Only a validated action created by an administrator can reach this privileged boundary.
         try (var ignored = ACL.as2(ACL.SYSTEM2)) {
-            String allocated = cloud.provisionOwnedAgent(
-                    requestId(), configuration, profileLabel, workflowConfiguration, sourceSha, run);
+            String allocated = cloud.provisionOwnedAgent(this, run);
             if (nodeName == null) {
                 nodeName = allocated;
                 run.save();
@@ -211,7 +217,7 @@ public final class InstaboxBuildConfiguration extends InvisibleAction implements
     boolean ownsReservation(Run<?, ?> run, InstaboxAgent agent) {
         return buildId.equals(run.getExternalizableId())
                 && cloudName.equals(agent.getCloudName())
-                && agent.matchesOwner(run)
+                && agent.owns(run)
                 && agent.matchesRequest(requestId(), configuration);
     }
 

@@ -35,9 +35,9 @@ command, local-first Linux profile, repository policy and artifact paths.
 Keep release credentials off this job and all pull request workers.
 
 After a successful local build, run `mvn -Dtest=InstaboxPackageIT test`.
-It copies the built pair through a temporary Jenkins instance and runs the
-prerelease Pipeline in check-only mode. The test uses local fixtures for SCM
-and approval and makes no release.
+It copies the built pair through a temporary Jenkins instance and checks the
+prerelease Pipeline with and without manual approval. Local fixtures replace
+SCM and the publisher. The test makes no release.
 
 Keep commits focused. Include regression coverage with each change.
 Before public release, select a license and review the complete Git history and release artifacts.
@@ -123,26 +123,26 @@ The script checks the resulting manifest and writes `target/instabox.hpi.sha256`
 Local builds with source changes remain development artifacts and cannot prove
 that their bytes came from an immutable committed tree.
 
-## Migration and failures
+## Upgrade and failures
 
-Flat cloud XML migrates to one `legacy` profile with its labels, capacity, and
-optional disk growth. Existing nodes retain their original launch settings.
-Uncertain creates replay the saved request bytes and idempotency key.
-The former creation disk setting must remain 20 GiB. Use profile disk growth for
-larger disks. New create requests omit disk size and provider pause settings.
+Before upgrading, stop new allocations, drain existing agents and verify deletion
+of their machines. Replace flat cloud settings in Jenkins and Configuration as
+Code with a nonempty `profiles` list. The plugin does not convert old cloud XML
+or reconstruct missing node settings. Use trusted admission and
+`instaboxAllocate()` for build-specific requests.
 
-Deprecated flat getters and the old cloud constructor remain available for one
-unchanged `legacy` profile. Operators managing custom or multiple profiles must
-use `getProfiles()` and the profile constructor. Migrate external Configuration
-as Code files separately. XML migration does not rewrite YAML. Rollback requires
-the matching reviewed configuration as well as the older plugin.
+After a restart, the plugin retries an uncertain create with the saved request
+bytes and idempotency key. An agent must have its saved profile, machine name
+and creation request.
 
 Provider rejections delay the affected profile for one minute. A preparation
 command that fails, times out, or truncates its output stops new provisioning for
 that profile. Correct the settings and save the cloud to retry. These diagnostics
 are in memory, so a controller restart also permits a new attempt.
+Keep initialization small and run larger SDK setup as logged, admitted build steps.
 
-Cleanup failures retain ownership and retry. Unresolved creates older than the
-provider's seven-day idempotency window need operator reconciliation. Check the
-provider before removing an ownership record. Keep initialization small and run
-larger SDK setup as logged, admitted build steps.
+Unresolved cleanup keeps the node and its capacity slot. If a machine expires
+or someone deletes it outside Jenkins, a missing lookup cannot confirm the
+delete operation. Reconcile the machine and operation IDs with the provider
+before removing an ownership record. Also reconcile unresolved creates older
+than the provider's seven-day idempotency window.

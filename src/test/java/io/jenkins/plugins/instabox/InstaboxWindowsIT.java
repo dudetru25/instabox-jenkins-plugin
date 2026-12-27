@@ -85,7 +85,8 @@ public class InstaboxWindowsIT {
                 "windows", "windows", "windows", 4, 8192, directory, temp, java, "git --version", 1, 10, 10, 60);
         var node = new InstaboxAgent(
                 name,
-                new InstaboxCloud("fixture", "https://provider.invalid", "missing-credential", 1, List.of(profile)));
+                new InstaboxCloud("fixture", "https://provider.invalid", "missing-credential", 1, List.of(profile)),
+                profile);
         var process = new ProcessBuilder(bash, "-c", InstaboxLauncher.launchCommand(node))
                 .redirectError(ProcessBuilder.Redirect.INHERIT)
                 .start();

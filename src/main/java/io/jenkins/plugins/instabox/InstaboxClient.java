@@ -128,23 +128,6 @@ public final class InstaboxClient {
         return body.toString();
     }
 
-    static String legacyCreateRequest(
-            String name, String template, int vcpus, int memoryMiB, int diskGiB, int maxRunMinutes) {
-        JSONObject body = new JSONObject();
-        body.put("name", name);
-        body.put("templateId", template);
-        body.put("vcpus", vcpus);
-        body.put("memMiB", memoryMiB);
-        body.put("persistentDiskGiB", diskGiB);
-        body.put("maxRunMinutes", maxRunMinutes);
-        body.put("deleteAfterSeconds", Math.min(86400, maxRunMinutes * 60 + 900));
-        body.put("autoSuspendAfterSeconds", 300);
-        body.put("vault", false);
-        body.put("secrets", new JSONArray());
-        body.put("envSecrets", new JSONArray());
-        return body.toString();
-    }
-
     Machine create(String name, String requestBody, String idempotencyKey) throws IOException, InterruptedException {
         requireName(name);
         if (requestBody == null || requestBody.isBlank())
@@ -171,10 +154,6 @@ public final class InstaboxClient {
         String operationId = string(result, "id");
         requireResponseId(operationId, "op_");
         return new Machine(id, name, "creating", false, operationId);
-    }
-
-    public void awaitCreation(String operationId, String machineId) throws IOException, InterruptedException {
-        awaitCreation(operationId, machineId, System.currentTimeMillis() + 480_000);
     }
 
     void awaitCreation(String operationId, String machineId, long deadline) throws IOException, InterruptedException {
@@ -294,10 +273,6 @@ public final class InstaboxClient {
         Machine machine = machine(json(response));
         if (!id.equals(machine.id())) throw invalid();
         return Optional.of(machine);
-    }
-
-    public void deleteOwned(String id, String name) throws IOException, InterruptedException {
-        if (ownedMachine(id, name).isPresent()) requestDeletion(id, null);
     }
 
     Optional<Machine> ownedMachine(String id, String name) throws IOException, InterruptedException {

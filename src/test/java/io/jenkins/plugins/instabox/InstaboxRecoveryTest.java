@@ -30,23 +30,15 @@ public class InstaboxRecoveryTest {
     public TemporaryFolder workspace = new TemporaryFolder();
 
     private InstaboxCloud cloud() throws Exception {
+        var profile = InstaboxCloudConfigurationTest.linuxProfile(
+                "universal", workspace.newFolder().getAbsolutePath(), 2, 4096, 15);
         return new InstaboxCloud(
-                "fixture-cloud",
-                "https://provider.invalid",
-                "missing-credential",
-                "fixture-linux",
-                "universal",
-                workspace.newFolder().getAbsolutePath(),
-                "java -version",
-                1,
-                2,
-                4096,
-                20,
-                15);
+                "fixture-cloud", "https://provider.invalid", "missing-credential", 1, List.of(profile));
     }
 
     private InstaboxAgent node(boolean online) throws Exception {
-        var node = new InstaboxAgent(NODE, cloud());
+        var cloud = cloud();
+        var node = new InstaboxAgent(NODE, cloud, cloud.getProfiles().getFirst());
         if (online) {
             node.setLauncher(jenkins.createComputerLauncher(null));
         } else {
@@ -194,20 +186,6 @@ public class InstaboxRecoveryTest {
         var admission = InstaboxBuildConfiguration.reserveProfile(
                 cloud.name, job.getFullName(), job.getNextBuildNumber(), "SOURCE_SHA", SHA, "fixture-linux");
         String name = admission.getExpectedNodeName();
-        String request = "build-"
-                + java.util.UUID.nameUUIDFromBytes(
-                        admission.getBuildId().getBytes(java.nio.charset.StandardCharsets.UTF_8));
-        var node = new InstaboxAgent(
-                name,
-                cloud,
-                cloud.getProfiles().getFirst(),
-                request,
-                null,
-                InstaboxMachineName.forBuild(name, workflow, SHA));
-        node.setLauncher(jenkins.createComputerLauncher(null));
-        jenkins.jenkins.addNode(node);
-        created(node);
-        jenkins.waitOnline(node);
         byte[] source = java.nio.file.Files.readAllBytes(
                 java.nio.file.Path.of("src/main/java/io/jenkins/plugins/instabox/InstaboxValidation.java"));
         job.setDefinition(
@@ -215,8 +193,18 @@ public class InstaboxRecoveryTest {
         var parameters = new hudson.model.ParametersAction(
                 new hudson.model.StringParameterValue("SOURCE_SHA", SHA),
                 new hudson.model.StringParameterValue("WORKFLOW_CONFIGURATION", workflow));
-        var run = job.scheduleBuild2(0, parameters, admission).get(60, java.util.concurrent.TimeUnit.SECONDS);
-        jenkins.assertBuildStatusSuccess(run);
+        var future = job.scheduleBuild2(0, parameters, admission);
+        var run = future.getStartCondition().get(30, java.util.concurrent.TimeUnit.SECONDS);
+        jenkins.waitForMessage("[Pipeline] node", run);
+        // Use the actual admitted node. Only the provider transport and remote process are local fixtures.
+        var node = (InstaboxAgent) jenkins.jenkins.getNode(name);
+        assertTrue(node.owns(run));
+        created(node);
+        node.setLauncher(jenkins.createComputerLauncher(null));
+        node.markConnected();
+        jenkins.jenkins.setNodes(List.of(node)); // Refresh the launcher cached by SlaveComputer.
+        jenkins.waitOnline(node);
+        jenkins.assertBuildStatusSuccess(future.get(60, java.util.concurrent.TimeUnit.SECONDS));
         jenkins.waitUntilNoActivity();
         var report = run.getAction(InstaboxRunAction.class);
         assertEquals(SHA, report.getSourceSha());
@@ -274,7 +262,8 @@ public class InstaboxRecoveryTest {
         var profile = InstaboxCloudConfigurationTest.windowsProfile("windows-build", "C:\\Build Files", 4, 8192);
         var node = new InstaboxAgent(
                 NODE,
-                new InstaboxCloud("windows", "https://provider.invalid", "missing-credential", 1, List.of(profile)));
+                new InstaboxCloud("windows", "https://provider.invalid", "missing-credential", 1, List.of(profile)),
+                profile);
         node.setRetentionStrategy(RetentionStrategy.NOOP);
         node.setLauncher(new JNLPLauncher());
         jenkins.jenkins.addNode(node);
@@ -347,6 +336,11 @@ public class InstaboxRecoveryTest {
         machine(NODE);
         transport.reply(503, "lost response");
         assertThrows(IOException.class, () -> node.reconcile(api));
+        // Neither an empty lookup nor a missing DELETE response proves the original request completed.
+        transport.reply(404, "");
+        transport.reply(404, "");
+        assertThrows(InstaboxClient.ApiException.class, () -> node.reconcile(api));
+        assertSame(node, jenkins.jenkins.getNode(NODE));
         transport.reply(404, "");
         operation(202, DELETE, "delete", "queued");
         operation(200, DELETE, "delete", "failed");
@@ -362,7 +356,39 @@ public class InstaboxRecoveryTest {
                 .filter(r -> r.method().equals("DELETE"))
                 .map(r -> r.headers().firstValue("Idempotency-Key").orElseThrow())
                 .toList();
-        assertEquals(List.of("delete-" + MACHINE, "delete-" + MACHINE, "delete-" + MACHINE + "-" + DELETE), keys);
+        assertEquals(
+                List.of(
+                        "delete-" + MACHINE,
+                        "delete-" + MACHINE,
+                        "delete-" + MACHINE,
+                        "delete-" + MACHINE + "-" + DELETE),
+                keys);
+    }
+
+    @Test
+    public void reconnectAfterRestartClearsOnlyTheRecoveredLaunchFailure() throws Exception {
+        var node = node(false);
+        var job = jenkins.createFreeStyleProject("fixture-reconnect");
+        var run = jenkins.buildAndAssertSuccess(job);
+        node.bindOwner(run, SHA);
+        created(node);
+        node.problem("machine creation (HTTP 503)");
+        node.markConnected();
+        assertNull(run.getAction(InstaboxRunAction.class).getDiagnostic());
+        jenkins.jenkins.reload();
+        var restored = (InstaboxAgent) jenkins.jenkins.getNode(NODE);
+        var report = jenkins.jenkins
+                .getItemByFullName("fixture-reconnect", FreeStyleProject.class)
+                .getLastBuild()
+                .getAction(InstaboxRunAction.class);
+        restored.problem("machine readiness (HTTP 503)");
+        assertEquals("machine readiness (HTTP 503)", report.getDiagnostic());
+        restored.markConnected();
+        assertNull(report.getDiagnostic());
+        restored.markUsed();
+        restored.problem("Agent connection lost");
+        restored.markConnected();
+        assertEquals("Agent connection lost", report.getDiagnostic());
     }
 
     @Test

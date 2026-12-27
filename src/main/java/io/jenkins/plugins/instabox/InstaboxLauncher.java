@@ -86,8 +86,9 @@ public final class InstaboxLauncher extends ComputerLauncher {
                     flush();
                 }
             });
-            computer.setChannel(session.getStdout(), session.getStdin(), listener.getLogger(), null);
+            // Clear a recovered launch error before setChannel can hand the executor to a waiting build.
             agent.markConnected();
+            computer.setChannel(session.getStdout(), session.getStdin(), listener.getLogger(), null);
             var cloud = jenkins.model.Jenkins.get().getCloud(agent.getCloudName());
             if (cloud instanceof InstaboxCloud instabox) instabox.clearFailure(agent.getProfileName());
             connected = true;

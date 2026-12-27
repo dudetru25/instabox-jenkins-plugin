@@ -33,5 +33,9 @@ public class InstaboxMachineNameTest {
         assertEquals(
                 "instabox-demo-repo-main-abcdef1234567890",
                 InstaboxMachineName.forBuild(NODE, workflow.toString(), SOURCE));
+        workflow.put("pullRequestHeadBranch", "修正");
+        assertEquals(
+                "instabox-demo-repo-branch-abcdef1234567890",
+                InstaboxMachineName.forBuild(NODE, workflow.toString(), SOURCE));
     }
 }

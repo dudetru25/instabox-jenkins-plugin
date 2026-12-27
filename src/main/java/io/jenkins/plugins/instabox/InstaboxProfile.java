@@ -3,7 +3,7 @@ package io.jenkins.plugins.instabox;
 import static io.jenkins.plugins.instabox.InstaboxValidation.*;
 
 import hudson.Extension;
-import hudson.model.AbstractDescribableImpl;
+import hudson.model.Describable;
 import hudson.model.Descriptor;
 import hudson.model.Label;
 import java.util.Arrays;
@@ -13,7 +13,7 @@ import org.kohsuke.stapler.DataBoundConstructor;
 import org.kohsuke.stapler.DataBoundSetter;
 
 /** Administrator-owned machine and launch settings. Labels describe actual worker capabilities. */
-public final class InstaboxProfile extends AbstractDescribableImpl<InstaboxProfile> {
+public final class InstaboxProfile implements Describable<InstaboxProfile> {
     private final String name;
     private final String labels;
     private final String template;

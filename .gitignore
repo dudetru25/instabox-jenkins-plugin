@@ -1,7 +1,6 @@
 # Maven and Jenkins development output
 target/
 __pycache__/
-package/
 work/
 jenkins-home/
 .m2/

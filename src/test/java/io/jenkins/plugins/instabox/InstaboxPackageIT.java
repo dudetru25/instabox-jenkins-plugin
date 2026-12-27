@@ -130,7 +130,8 @@ print("Release gate reached")
         jenkins.assertBuildStatusSuccess(manual);
         jenkins.assertLogContains("Release gate reached", manual);
         jenkins.assertLogNotContains("synthetic-publisher", manual);
-        assertEquals(2, verify.getBuilds().size());
+        // Retention keeps only two builds, so a count alone would miss a rebuild.
+        assertEquals(failed.getNumber() + 1, verify.getNextBuildNumber());
         assertEquals(3, accepted.getArtifacts().size());
     }
 }

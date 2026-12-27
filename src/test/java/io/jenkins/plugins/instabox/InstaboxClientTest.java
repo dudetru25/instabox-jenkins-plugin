@@ -71,7 +71,7 @@ public class InstaboxClientTest {
                     "{\"id\":\"" + machine.creationOperationId() + "\",\"machineId\":\"" + ID
                             + "\",\"type\":\"create\",\"state\":\"" + state + "\"}");
         }
-        client(transport).awaitCreation(machine.creationOperationId(), ID);
+        client(transport).awaitCreation(machine.creationOperationId(), ID, System.currentTimeMillis() + 30_000);
         assertEquals(4, transport.requests.size());
         assertTrue(transport.requests.subList(1, 4).stream()
                 .allMatch(value -> value.method().equals("GET")
@@ -93,7 +93,9 @@ public class InstaboxClientTest {
                 valid.replace("\"succeeded\"", "null"))) {
             var transport = new RecordingClient();
             transport.reply(200, invalid);
-            assertThrows(IOException.class, () -> client(transport).awaitCreation(operationId, ID));
+            assertThrows(
+                    IOException.class,
+                    () -> client(transport).awaitCreation(operationId, ID, System.currentTimeMillis() + 30_000));
             assertEquals(1, transport.requests.size());
         }
     }
@@ -252,19 +254,21 @@ public class InstaboxClientTest {
     public void deletionChecksOwnershipAndSendsExplicitConfirmation() throws Exception {
         RecordingClient mismatch = new RecordingClient();
         mismatch.reply(200, machine(ID, "another-owner"));
-        assertThrows(IOException.class, () -> client(mismatch).deleteOwned(ID, "fixture-agent"));
+        assertThrows(IOException.class, () -> client(mismatch).ownedMachine(ID, "fixture-agent"));
         assertEquals(1, mismatch.requests.size());
 
         RecordingClient creating = new RecordingClient();
         creating.reply(
                 200, machine(ID, "fixture-agent").replace("running", "creating").replace("true", "false"));
-        assertThrows(IOException.class, () -> client(creating).deleteOwned(ID, "fixture-agent"));
+        assertThrows(IOException.class, () -> client(creating).ownedMachine(ID, "fixture-agent"));
         assertEquals(1, creating.requests.size());
 
         RecordingClient owned = new RecordingClient();
         owned.reply(200, machine(ID, "fixture-agent"));
         owned.reply(202, "{\"machineId\":\"" + ID + "\",\"id\":\"op_11111111111111111111111111\",\"type\":\"delete\"}");
-        client(owned).deleteOwned(ID, "fixture-agent");
+        var api = client(owned);
+        var machine = api.ownedMachine(ID, "fixture-agent").orElseThrow();
+        assertEquals("op_11111111111111111111111111", api.requestDeletion(machine.id(), null));
         HttpRequest deletion = owned.requests.get(1);
         assertEquals("DELETE", deletion.method());
         assertEquals(ID, deletion.headers().firstValue("X-Confirm-Delete").orElseThrow());
@@ -273,7 +277,7 @@ public class InstaboxClientTest {
 
         RecordingClient absent = new RecordingClient();
         absent.reply(404, "");
-        client(absent).deleteOwned(ID, "fixture-agent");
+        assertTrue(client(absent).ownedMachine(ID, "fixture-agent").isEmpty());
         assertEquals(1, absent.requests.size());
 
         for (String invalid : List.of(
@@ -282,10 +286,9 @@ public class InstaboxClientTest {
                 "{\"machineId\":\"" + ID + "\",\"id\":\"bad\",\"type\":\"delete\"}",
                 "{\"machineId\":\"" + OTHER_ID + "\",\"id\":\"op_11111111111111111111111111\",\"type\":\"delete\"}")) {
             var transport = new RecordingClient();
-            transport.reply(200, machine(ID, "fixture-agent"));
             transport.reply(202, invalid);
-            assertThrows(IOException.class, () -> client(transport).deleteOwned(ID, "fixture-agent"));
-            assertEquals(2, transport.requests.size());
+            assertThrows(IOException.class, () -> client(transport).requestDeletion(ID, null));
+            assertEquals(1, transport.requests.size());
         }
     }
 
