@@ -3,14 +3,19 @@ package io.jenkins.plugins.instabox;
 import hudson.Extension;
 import hudson.model.EnvironmentContributor;
 import hudson.model.InvisibleAction;
+import hudson.model.Job;
+import hudson.model.ParameterValue;
 import hudson.model.ParametersAction;
+import hudson.model.ParametersDefinitionProperty;
 import hudson.model.Run;
+import hudson.model.StringParameterDefinition;
 import hudson.model.StringParameterValue;
 import hudson.model.TaskListener;
 import hudson.model.listeners.RunListener;
 import hudson.security.ACL;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import jenkins.model.Jenkins;
@@ -18,11 +23,14 @@ import jenkins.model.RunAction2;
 
 /** Created by trusted admission, never from repository Pipeline arguments. */
 public final class InstaboxBuildConfiguration extends InvisibleAction implements RunAction2 {
+    private static final String WORKFLOW_CONFIGURATION = "WORKFLOW_CONFIGURATION";
+
     private final String cloudName;
     private final InstaboxMachineConfiguration configuration;
     private final String buildId;
     private final String sourceParameter;
     private final String sourceSha;
+    private final String workflowConfiguration;
     private String nodeName;
     private boolean closed;
     private transient Run<?, ?> owner;
@@ -53,6 +61,27 @@ public final class InstaboxBuildConfiguration extends InvisibleAction implements
         buildId = jobName + "#" + buildNumber;
         this.sourceParameter = sourceParameter;
         this.sourceSha = sourceSha;
+        workflowConfiguration = admittedWorkflowConfiguration(jobName);
+    }
+
+    /** Bind the trusted job default at admission. The Pipeline cannot replace it at allocation. */
+    private static String admittedWorkflowConfiguration(String jobName) {
+        if (!(Jenkins.get().getItemByFullName(jobName) instanceof Job<?, ?> job)) return null;
+        var parameters = job.getProperty(ParametersDefinitionProperty.class);
+        var definition = parameters == null ? null : parameters.getParameterDefinition(WORKFLOW_CONFIGURATION);
+        if (definition == null) return null;
+        if (!(definition instanceof StringParameterDefinition workflow)
+                || workflow.getDefaultValue() == null
+                || workflow.getDefaultValue().isBlank()) {
+            throw new IllegalArgumentException("The admitted job requires a valid workflow configuration default");
+        }
+        return workflow.getDefaultValue();
+    }
+
+    private static boolean matchesParameter(ParameterValue parameter, String name, String expected) {
+        return parameter instanceof StringParameterValue value
+                && name.equals(value.getName())
+                && expected.equals(value.getValue());
     }
 
     public String getCloudName() {
@@ -105,12 +134,14 @@ public final class InstaboxBuildConfiguration extends InvisibleAction implements
             throw new IOException("The admitted machine configuration does not own this active build");
         }
         var parameters = run.getActions(ParametersAction.class);
-        var supplied = parameters.size() == 1 ? parameters.getFirst().getAllParameters() : java.util.List.of();
-        if (supplied.size() != 1
-                || !(supplied.getFirst() instanceof StringParameterValue value)
-                || !sourceParameter.equals(value.getName())
-                || !sourceSha.equals(value.getValue())) {
-            throw new IOException("Admitted machine configuration does not match the build source revision");
+        List<ParameterValue> supplied =
+                parameters.size() == 1 ? parameters.getFirst().getAllParameters() : List.of();
+        if (supplied.size() != (workflowConfiguration == null ? 1 : 2)
+                || !matchesParameter(supplied.getFirst(), sourceParameter, sourceSha)
+                || (workflowConfiguration != null
+                        && !matchesParameter(supplied.get(1), WORKFLOW_CONFIGURATION, workflowConfiguration))) {
+            throw new IOException(
+                    "Admitted machine configuration does not match the build source revision or workflow configuration");
         }
         if (!(Jenkins.get().getCloud(cloudName) instanceof InstaboxCloud cloud)) {
             throw new IOException("The admitted InstaBox cloud is unavailable");
