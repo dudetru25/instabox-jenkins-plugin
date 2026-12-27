@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build with Jenkins and collect an HPI. Site admission is optional."""
+"""Collect a primary Jenkins check, or explicitly request a standard manual build."""
 import base64
 import hashlib
 import io
@@ -44,11 +44,22 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def validate_hpi(package, sha):
+    with zipfile.ZipFile(io.BytesIO(package)) as archive:
+        require(archive.getinfo("META-INF/MANIFEST.MF").file_size <= 2 * 1024 * 1024,
+                "hpi_manifest_too_large")
+        manifest = archive.read("META-INF/MANIFEST.MF").decode()
+        main = manifest.replace("\r\n", "\n").replace("\r", "\n").split("\n\n", 1)[0].replace("\n ", "")
+        flags = re.MULTILINE | re.IGNORECASE
+        require(re.findall(r"^Short-Name: (.*)$", main, flags) == ["instabox"], "unexpected_hpi")
+        require(re.findall(r"^Implementation-Build: (.*)$", main, flags) == [sha], "hpi_source_mismatch")
+
+
 class Jenkins:
     def __init__(self, root, submission, auth):
         self.root = https_url(root).rstrip("/")
-        self.submission = child_url(self.root, submission)
-        require(self.submission.endswith("/buildWithParameters"), "invalid_submission_url")
+        self.submission = child_url(self.root, submission) if submission is not None else None
+        require(self.submission is None or self.submission.endswith("/buildWithParameters"), "invalid_submission_url")
         require(":" in auth and all(auth.split(":", 1)) and not any(c in auth for c in "\r\n\0"),
                 "missing_jenkins_auth")
         self.auth = "Basic " + base64.b64encode(auth.encode()).decode()
@@ -56,11 +67,13 @@ class Jenkins:
         client_secret = os.environ.get("CF_ACCESS_CLIENT_SECRET", "")
         require(bool(client_id) == bool(client_secret), "incomplete_access_credentials")
         self.access = {"CF-Access-Client-Id": client_id, "CF-Access-Client-Secret": client_secret} if client_id else {}
-        self.opener = urllib.request.build_opener(NoRedirect())
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect())
 
     def request(self, url, data=None, limit=2 * 1024 * 1024, cancellation=False):
+        require(self.submission is not None or data is None, "readonly_jenkins_client")
         child_url(self.root, url)
-        request = urllib.request.Request(url, data=data, headers={"Authorization": self.auth, **self.access})
+        request = urllib.request.Request(url, data=data, headers={
+            "Authorization": self.auth, "User-Agent": "Jenkins-Package-Collector/1.0", **self.access})
         try:
             response = self.opener.open(request, timeout=30)
         except urllib.error.HTTPError as error:
@@ -77,6 +90,7 @@ class Jenkins:
         return json.loads(self.request(url)[1])
 
     def submit(self, parameters):
+        require(self.submission is not None, "submission_not_configured")
         data = urllib.parse.urlencode(parameters).encode()
         headers, _ = self.request(self.submission, data)
         location = headers.get("Location", "")
@@ -86,6 +100,7 @@ class Jenkins:
         return location
 
     def queued_run(self, queue):
+        require(self.submission is not None, "submission_not_configured")
         item = self.json(queue + "api/json")
         require(not item.get("cancelled"), "admission_canceled")
         executable = item.get("executable")
@@ -97,6 +112,7 @@ class Jenkins:
         return None
 
     def cancel(self, queue, run):
+        require(self.submission is not None, "readonly_jenkins_client")
         if run:
             if self.json(run + "api/json").get("building"):
                 self.request(run + "stop", b"", cancellation=True)
@@ -116,32 +132,30 @@ class Jenkins:
         require(any(a.get("relativePath") == "target/instabox.hpi" for a in build.get("artifacts", [])),
                 "missing_hpi_artifact")
         package = self.request(url + "artifact/target/instabox.hpi", limit=64 * 1024 * 1024)[1]
-        with zipfile.ZipFile(io.BytesIO(package)) as archive:
-            require(archive.getinfo("META-INF/MANIFEST.MF").file_size <= 2 * 1024 * 1024,
-                    "hpi_manifest_too_large")
-            manifest = archive.read("META-INF/MANIFEST.MF").decode()
-            main = manifest.replace("\r\n", "\n").replace("\r", "\n").split("\n\n", 1)[0].replace("\n ", "")
-            flags = re.MULTILINE | re.IGNORECASE
-            require(re.findall(r"^Short-Name: (.*)$", main, flags) == ["instabox"], "unexpected_hpi")
-            require(re.findall(r"^Implementation-Build: (.*)$", main, flags) == [sha], "hpi_source_mismatch")
+        validate_hpi(package, sha)
         destination.mkdir(exist_ok=True)
         (destination / "instabox.hpi").write_bytes(package)
         (destination / "instabox.hpi.sha256").write_text(
             hashlib.sha256(package).hexdigest() + "  instabox.hpi\n", encoding="utf-8")
 
 
-def commit_status(repository, sha, context):
+def github_json(repository, path):
     token = os.environ["GH_TOKEN"]
     request = urllib.request.Request(
-        "https://api.github.com/repos/" + repository + "/commits/" + sha + "/status?per_page=100",
+        "https://api.github.com/repos/" + repository + "/" + path,
         headers={"Authorization": "Bearer " + token, "Accept": "application/vnd.github+json",
                  "X-GitHub-Api-Version": "2022-11-28"})
-    with urllib.request.build_opener(NoRedirect()).open(request, timeout=30) as response:
+    with urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect()).open(request, timeout=30) as response:
         body = response.read(2 * 1024 * 1024 + 1)
         require(len(body) <= 2 * 1024 * 1024, "github_response_too_large")
-        statuses = [s for s in json.loads(body)["statuses"] if s["context"] == context]
-        require(len(statuses) <= 1, "ambiguous_jenkins_status")
-        return statuses[0] if statuses else None
+        return json.loads(body)
+
+
+def commit_status(repository, sha, context):
+    statuses = [s for s in github_json(repository, "commits/" + sha + "/status?per_page=100")["statuses"]
+                if s["context"] == context]
+    require(len(statuses) <= 1, "ambiguous_jenkins_status")
+    return statuses[0] if statuses else None
 
 
 def main():
@@ -153,51 +167,61 @@ def main():
     mode = os.environ.get("JENKINS_USE_SITE_ADMISSION", "false") or "false"
     require(mode in ("true", "false"), "invalid_site_admission_option")
     site_admission = mode == "true"
+    automatic = os.environ.get("GITHUB_EVENT_NAME") == "status"
+    require(automatic or os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch", "manual_or_status_event_required")
     context = os.environ.get("JENKINS_STATUS_CONTEXT", "")
-    require(not site_admission or context.strip(), "missing_status_context")
-    submission = os.environ["JENKINS_ADMISSION_URL" if site_admission else "JENKINS_JOB_URL"]
-    jenkins = Jenkins(os.environ["JENKINS_URL"], submission,
-                      os.environ["JENKINS_AUTH"])
-    previous = commit_status(repository, sha, context) if site_admission else None
-    if previous and previous["state"] == "success":
-        jenkins.collect(previous["target_url"], sha, Path("package"))
-        return
-    require(not previous or previous["state"] != "pending", "existing_admission_pending")
+    reporter = os.environ.get("JENKINS_REPORTER_ID", "")
+    observer = site_admission or automatic
+    require(not observer or context.strip(), "missing_status_context")
+    require(not observer or re.fullmatch(r"[1-9][0-9]*", reporter), "missing_reporter_identity")
+    if automatic:
+        event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
+        require(event.get("state") == "success" and event.get("context") == context
+                and str(event.get("sender", {}).get("id")) == reporter
+                and event.get("repository", {}).get("full_name") == repository
+                and event["repository"].get("default_branch") == "main", "untrusted_package_status_event")
+        sha = event.get("sha", "")
+        require(isinstance(sha, str) and re.fullmatch(r"[a-f0-9]{40}", sha), "invalid_source_identity")
+        require(github_json(repository, "branches/main").get("commit", {}).get("sha") == sha,
+                "package_status_not_current_main")
+    root = os.environ["JENKINS_URL"]
+    jenkins = Jenkins(root, None, os.environ["JENKINS_AUTH"])
+    if observer:
+        deadline = time.monotonic() + 5400
+        while time.monotonic() < deadline:
+            status = commit_status(repository, sha, context)
+            if status:
+                require(str(status.get("creator", {}).get("id")) == reporter,
+                        "unexpected_status_reporter")
+                require(status.get("state") in ("pending", "success", "failure", "error"), "invalid_jenkins_status")
+                require(status["state"] not in ("failure", "error"), "jenkins_check_failed")
+                if status["state"] == "success":
+                    jenkins.collect(status["target_url"], sha, Path("package"))
+                    return
+            time.sleep(15)
+        raise PackageError("jenkins_package_status_timeout")
     # A submission is never retried: a lost response can still have queued work.
-    parameters = {"SOURCE_SHA": sha}
-    if site_admission:
-        parameters = {"REQUEST": json.dumps({"version": 1,
-            "repository": "https://github.com/" + repository + ".git",
-            "branch": "main", "sourceSha": sha, "lane": "check"})}
-    queue = jenkins.submit(parameters)
+    producer = Jenkins(root, os.environ["JENKINS_JOB_URL"],
+                       os.environ["JENKINS_TRIGGER_USER"] + ":" + os.environ["JENKINS_TRIGGER_TOKEN"])
+    queue = producer.submit({"SOURCE_SHA": sha})
     completed = False
     run = None
     try:
         deadline = time.monotonic() + 5400
         while time.monotonic() < deadline:
             if run is None:
-                run = jenkins.queued_run(queue)
-            if not site_admission:
-                build = jenkins.json(run + "api/json") if run else None
-                if build and not build.get("building") and build.get("result"):
-                    require(build["result"] == "SUCCESS", "jenkins_check_failed")
-                    jenkins.collect(run, sha, Path("package"))
-                    completed = True
-                    return
-                time.sleep(15)
-                continue
-            status = commit_status(repository, sha, context)
-            if status and (not previous or status["id"] != previous["id"]):
-                require(status["state"] not in ("failure", "error"), "jenkins_check_failed")
-                if status["state"] == "success":
-                    jenkins.collect(status["target_url"], sha, Path("package"))
-                    completed = True
-                    return
+                run = producer.queued_run(queue)
+            build = producer.json(run + "api/json") if run else None
+            if build and not build.get("building") and build.get("result"):
+                require(build["result"] == "SUCCESS", "jenkins_check_failed")
+                jenkins.collect(run, sha, Path("package"))
+                completed = True
+                return
             time.sleep(15)
         raise PackageError("jenkins_admission_timeout")
     finally:
         if not completed:
-            jenkins.cancel(queue, run)
+            producer.cancel(queue, run)
 
 
 def interrupted(signum, frame):

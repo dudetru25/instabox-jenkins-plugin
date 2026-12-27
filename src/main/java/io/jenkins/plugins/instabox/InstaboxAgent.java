@@ -1,7 +1,10 @@
 package io.jenkins.plugins.instabox;
 
 import com.cloudbees.plugins.credentials.CredentialsProvider;
+import hudson.model.Queue;
+import hudson.model.Run;
 import hudson.model.TaskListener;
+import hudson.model.queue.CauseOfBlockage;
 import hudson.security.ACL;
 import hudson.slaves.AbstractCloudSlave;
 import java.io.IOException;
@@ -30,6 +33,7 @@ public final class InstaboxAgent extends AbstractCloudSlave {
     private int bootstrapTimeoutSeconds;
     private String createRequest;
     private final String requestId;
+    private final String machineName;
     private final InstaboxMachineConfiguration machineConfiguration;
     private volatile String machineId;
     private volatile String creationOperationId;
@@ -47,7 +51,7 @@ public final class InstaboxAgent extends AbstractCloudSlave {
 
     InstaboxAgent(String name, InstaboxCloud cloud, InstaboxProfile profile)
             throws IOException, hudson.model.Descriptor.FormException {
-        this(name, cloud, profile, null, null);
+        this(name, cloud, profile, null, null, name);
     }
 
     InstaboxAgent(
@@ -55,15 +59,17 @@ public final class InstaboxAgent extends AbstractCloudSlave {
             InstaboxCloud cloud,
             InstaboxProfile profile,
             String requestId,
-            InstaboxMachineConfiguration configuration)
+            InstaboxMachineConfiguration configuration,
+            String machineName)
             throws IOException, hudson.model.Descriptor.FormException {
         super(name, profile.getRemoteFs(), new InstaboxLauncher());
         this.requestId = requestId;
+        this.machineName = machineName;
         machineConfiguration = configuration;
         setNodeDescription("Disposable InstaBox agent: " + profile.getName());
         setNumExecutors(1);
         setMode(Mode.EXCLUSIVE);
-        setLabelString(configuration == null ? profile.getLabels() : "");
+        setLabelString(requestId == null ? profile.getLabels() : "");
         setRetentionStrategy(new InstaboxRetention());
         cloudName = cloud.name;
         endpoint = cloud.getEndpoint();
@@ -82,9 +88,9 @@ public final class InstaboxAgent extends AbstractCloudSlave {
         bootstrapTimeoutSeconds = profile.getBootstrapTimeoutSeconds();
         createRequest = configuration == null
                 ? InstaboxClient.createRequest(
-                        name, template, vcpus, memoryMiB, maxRunMinutes, provisioningTimeoutMinutes * 60)
+                        machineName, template, vcpus, memoryMiB, maxRunMinutes, provisioningTimeoutMinutes * 60)
                 : InstaboxClient.snapshotCreateRequest(
-                        name, configuration, maxRunMinutes, provisioningTimeoutMinutes * 60);
+                        machineName, configuration, maxRunMinutes, provisioningTimeoutMinutes * 60);
         createdAt = System.currentTimeMillis();
     }
 
@@ -118,6 +124,11 @@ public final class InstaboxAgent extends AbstractCloudSlave {
 
     public String getProfileName() {
         return profileName;
+    }
+
+    String getMachineName() {
+        // Older node records used their Jenkins node name as the persisted provider name.
+        return machineName == null ? getNodeName() : machineName;
     }
 
     public String getMachineId() {
@@ -199,7 +210,7 @@ public final class InstaboxAgent extends AbstractCloudSlave {
             if (machineId != null) {
                 finishCreation(client);
                 var machine = client.get(machineId).orElseThrow(() -> new IOException("Owned machine is absent"));
-                if (!getNodeName().equals(machine.name())) throw new IOException("Machine ownership mismatch");
+                if (!getMachineName().equals(machine.name())) throw new IOException("Machine ownership mismatch");
                 if (retiring) throw new IOException("Agent is retiring");
                 return machine;
             }
@@ -209,7 +220,7 @@ public final class InstaboxAgent extends AbstractCloudSlave {
             save(); // Durable request and identity precede the provider mutation.
             InstaboxClient.Machine machine;
             try {
-                machine = client.create(getNodeName(), createRequest, getNodeName());
+                machine = client.create(getMachineName(), createRequest, getNodeName());
                 rememberMachine(machine);
             } catch (InstaboxClient.ApiException error) {
                 if (List.of(400, 401, 403, 422).contains(error.statusCode())) {
@@ -294,7 +305,29 @@ public final class InstaboxAgent extends AbstractCloudSlave {
     }
 
     boolean matchesRequest(String id, InstaboxMachineConfiguration configuration) {
-        return requestId != null && requestId.equals(id) && machineConfiguration.matches(configuration);
+        return requestId != null
+                && requestId.equals(id)
+                && (machineConfiguration == null ? configuration == null : machineConfiguration.matches(configuration));
+    }
+
+    boolean canAcceptTask(Queue.Task task) {
+        if (requestId == null || machineConfiguration != null) return true;
+        if (!(task.getOwnerExecutable() instanceof Run<?, ?> run) || !run.isBuilding()) return false;
+        var admissions = run.getActions(InstaboxBuildConfiguration.class);
+        return admissions.size() == 1 && admissions.getFirst().ownsReservation(run, this);
+    }
+
+    private static final CauseOfBlockage OWNER_REQUIRED = new CauseOfBlockage() {
+        @Override
+        public String getShortDescription() {
+            return "This InstaBox agent is reserved for its admitted build";
+        }
+    };
+
+    @Override
+    public CauseOfBlockage canTake(Queue.BuildableItem item) {
+        // Jenkins also consults this hook for flyweight tasks.
+        return canAcceptTask(item.task) ? super.canTake(item) : OWNER_REQUIRED;
     }
 
     synchronized void requestRetirement() throws IOException {
@@ -324,7 +357,7 @@ public final class InstaboxAgent extends AbstractCloudSlave {
         if (!creationRequested) return;
         InstaboxClient client = client();
         if (machineId == null) {
-            var found = client.findByName(getNodeName());
+            var found = client.findByName(getMachineName());
             if (found.isPresent()) {
                 machineId = found.get().id();
                 save();
@@ -333,7 +366,7 @@ public final class InstaboxAgent extends AbstractCloudSlave {
                 if (System.currentTimeMillis() - createdAt >= 7L * 24 * 60 * 60 * 1000) {
                     throw new IOException("Idempotency window expired; unresolved ownership record retained");
                 }
-                rememberMachine(client.create(getNodeName(), createRequest, getNodeName()));
+                rememberMachine(client.create(getMachineName(), createRequest, getNodeName()));
             }
         }
         if (creationOperationId != null) {
@@ -349,7 +382,7 @@ public final class InstaboxAgent extends AbstractCloudSlave {
             creationOperationId = null;
             save();
         }
-        client.deleteOwned(machineId, getNodeName());
+        client.deleteOwned(machineId, getMachineName());
         if (client.get(machineId).isPresent())
             throw new IOException("Machine deletion pending; ownership record retained");
     }

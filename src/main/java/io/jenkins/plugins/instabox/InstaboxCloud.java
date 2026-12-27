@@ -64,7 +64,7 @@ public final class InstaboxCloud extends Cloud {
         super(InstaboxValidation.required(name, "name"));
         this.endpoint = InstaboxValidation.validateEndpoint(endpoint);
         this.credentialsId = InstaboxValidation.required(credentialsId, "credential reference");
-        this.maxAgents = InstaboxValidation.range(maxAgents, 1, 20, "agent limit");
+        this.maxAgents = InstaboxValidation.range(maxAgents, 1, InstaboxValidation.MAX_AGENTS, "agent limit");
         this.profiles = validateProfiles(profiles);
         if (hasLegacyProfile()) diskGiB = 20;
     }
@@ -134,7 +134,7 @@ public final class InstaboxCloud extends Cloud {
         }
         InstaboxValidation.validateEndpoint(endpoint);
         InstaboxValidation.required(credentialsId, "credential reference");
-        InstaboxValidation.range(maxAgents, 1, 20, "agent limit");
+        InstaboxValidation.range(maxAgents, 1, InstaboxValidation.MAX_AGENTS, "agent limit");
         profiles = validateProfiles(profiles);
         if (hasLegacyProfile() && diskGiB == 0) diskGiB = 20;
         label = template = remoteFs = initializationCommand = null;
@@ -283,18 +283,43 @@ public final class InstaboxCloud extends Cloud {
     /** Trusted admission calls this once per durable attempt, then allocates node(returnedName). */
     public synchronized String provisionConfiguredAgent(String requestId, Map<String, ?> configuration)
             throws IOException, Descriptor.FormException {
+        return provisionConfiguredAgent(requestId, configuration, null, null);
+    }
+
+    synchronized String provisionConfiguredAgent(
+            String requestId, Map<String, ?> configuration, String workflowConfiguration, String sourceSha)
+            throws IOException, Descriptor.FormException {
+        Jenkins.get().checkPermission(Jenkins.ADMINISTER);
+        InstaboxMachineConfiguration machine = InstaboxMachineConfiguration.fromMap(configuration);
+        return provisionOwnedAgent(requestId, machine, null, workflowConfiguration, sourceSha);
+    }
+
+    synchronized String reserveProfileAgent(
+            String requestId, String profileLabel, String workflowConfiguration, String sourceSha)
+            throws IOException, Descriptor.FormException {
+        Jenkins.get().checkPermission(Jenkins.ADMINISTER);
+        return provisionOwnedAgent(
+                requestId, null, profileForReservation(profileLabel), workflowConfiguration, sourceSha);
+    }
+
+    private String provisionOwnedAgent(
+            String requestId,
+            InstaboxMachineConfiguration machine,
+            InstaboxProfile reservedProfile,
+            String workflowConfiguration,
+            String sourceSha)
+            throws IOException, Descriptor.FormException {
         Jenkins jenkins = Jenkins.get();
-        jenkins.checkPermission(Jenkins.ADMINISTER);
         if (requestId == null || !requestId.matches("[A-Za-z0-9][A-Za-z0-9_-]{0,127}")) {
             throw new IllegalArgumentException("A durable admission request ID is required");
         }
-        InstaboxMachineConfiguration machine = InstaboxMachineConfiguration.fromMap(configuration);
         String nodeName = configuredNodeName(name, requestId);
         var existing = jenkins.getNode(nodeName);
         if (existing != null) {
             if (!(existing instanceof InstaboxAgent agent)
                     || !name.equals(agent.getCloudName())
-                    || !agent.matchesRequest(requestId, machine)) {
+                    || !agent.matchesRequest(requestId, machine)
+                    || (reservedProfile != null && !agent.matchesLaunchSettings(reservedProfile))) {
                 throw new IllegalArgumentException(
                         "Admission request conflicts with its persisted machine configuration");
             }
@@ -302,12 +327,19 @@ public final class InstaboxCloud extends Cloud {
                 throw new IOException("Admission request agent is already used or retiring");
             return nodeName;
         }
-        validateConfiguration(machine);
-        InstaboxProfile profile = configuredProfile();
+        InstaboxProfile profile = reservedProfile;
+        if (profile == null) {
+            validateConfiguration(machine);
+            profile = configuredProfile();
+        }
         if (profileUnavailable(profile))
             throw new IOException("Configured profile is blocked; check cloud diagnostics");
         if (availableCapacity(jenkins, profile) == 0) throw new CapacityUnavailableException();
-        jenkins.addNode(new InstaboxAgent(nodeName, this, profile, requestId, machine));
+        String machineName = InstaboxMachineName.forBuild(nodeName, workflowConfiguration, sourceSha);
+        if (reservedProfile != null && machineName.equals(nodeName)) {
+            throw new IllegalArgumentException("A profile reservation requires an admitted machine name");
+        }
+        jenkins.addNode(new InstaboxAgent(nodeName, this, profile, requestId, machine, machineName));
         return nodeName;
     }
 
@@ -315,6 +347,12 @@ public final class InstaboxCloud extends Cloud {
         return "instabox-"
                 + UUID.nameUUIDFromBytes(
                         (cloudName + ":" + requestId).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    InstaboxProfile profileForReservation(String label) {
+        InstaboxProfile profile = selectProfile(Label.parseExpression(label));
+        if (profile == null) throw new IllegalArgumentException("No InstaBox profile matches the admitted label");
+        return profile;
     }
 
     private InstaboxProfile configuredProfile() {

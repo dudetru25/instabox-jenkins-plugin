@@ -5,6 +5,8 @@ import java.util.Arrays;
 
 /** Shared API and launch validation, independent of Jenkins configuration binding. */
 final class InstaboxValidation {
+    static final int MAX_AGENTS = 50;
+
     private InstaboxValidation() {}
 
     static String required(String value, String name) {

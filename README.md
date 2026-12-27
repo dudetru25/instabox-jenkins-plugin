@@ -126,6 +126,16 @@ without overriding its included disk at creation. It then grows `/data` to the
 target before initialization and agent connection. An already-completed resize
 is a no-op. A target below the existing size fails without shrinking the disk.
 
+Machines created for admitted workflows use
+`instabox-{repo}-{branch}-pr{prNumber}-issue{issueNumber}-{uniqueId}`.
+For repository `demo-repo` and branch `issue-45`, an example is
+`instabox-demo-repo-issue-45-pr123-issue45-abcdef1234567890`. PR and issue
+segments are omitted when unknown. Long names shorten the repository and branch
+segments. Trusted admission can also reserve a default-profile agent for an exact
+build. It keeps that profile's machine template and size. For a pull request,
+the trusted head branch can be supplied separately from the checkout's base branch.
+Generic label provisioning keeps UUID names because a build has yet to claim its agent.
+
 The durable admission request ID selects the same node and provider idempotency
 key across retries. The saved node retains its original configuration across
 controller restarts. A conflicting configuration, used node, or retiring node is
@@ -147,12 +157,14 @@ retain ownership. Failed cleanup keeps the node for reconciliation. Provider exp
 adds a bound if the controller is lost. Active Pipeline resumption on used agents
 is not supported.
 
-The [package workflow](.github/workflows/package.yml) submits builds to a standard
-Jenkins job. Jenkins builds and checks the HPI. No homelab service is required.
-The workflow collects successful packages as downloadable artifacts. A manual run
+The [package workflow](.github/workflows/package.yml) collects the primary Jenkins
+check's exact-source HPI as a downloadable artifact. Automatic collection requires
+a trusted successful status for the current default-branch head. A manual run
+can observe the primary check or explicitly request a standard Jenkins build, and
 can also create a prerelease with the HPI and checksum. Configure the bindings in
 [CONTRIBUTING.md](CONTRIBUTING.md) before enabling this route. Sites can opt into
-their existing admission service through a separate configuration flag.
+read-only observation through a separate configuration flag. The standard job
+needs no homelab service.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for build commands, migration, and failure handling.
 This is an independent project, not an official Jenkins or InstaBox product.
