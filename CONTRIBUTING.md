@@ -51,7 +51,8 @@ it calls the standard Jenkins job with `SOURCE_SHA`. Configure these bindings:
 
 Use a scoped service identity. Do not use controller administrator credentials.
 The workflow accepts only a successful native Jenkins run with the same `SOURCE_SHA`
-parameter and an archived `target/instabox.hpi`. Missing bindings fail explicitly
+parameter and an archived `target/instabox.hpi` whose manifest `Implementation-Build`
+equals that SHA. Missing bindings fail explicitly
 on a manual run. Automatic submission stays off until enabled.
 
 GitHub Actions performs submission and package transfer only. It does not run Maven
