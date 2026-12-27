@@ -2,6 +2,8 @@ package io.jenkins.plugins.instabox;
 
 import static org.junit.Assert.*;
 
+import hudson.ExtensionList;
+import hudson.model.Node;
 import hudson.model.ParametersAction;
 import hudson.model.ParametersDefinitionProperty;
 import hudson.model.Result;
@@ -9,11 +11,15 @@ import hudson.model.StringParameterDefinition;
 import hudson.model.StringParameterValue;
 import hudson.slaves.RetentionStrategy;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import jenkins.model.NodeListener;
 import org.jenkinsci.plugins.workflow.cps.CpsFlowDefinition;
 import org.jenkinsci.plugins.workflow.job.WorkflowJob;
 import org.junit.Rule;
 import org.junit.Test;
 import org.jvnet.hudson.test.JenkinsRule;
+import org.jvnet.hudson.test.TestExtension;
 
 /** Exercises the real sandbox-to-native step boundary; no provider credential is installed. */
 public class InstaboxAllocateStepTest {
@@ -130,6 +136,9 @@ public class InstaboxAllocateStepTest {
                 assert nodeName == '%s'
                 verifyReservation(currentBuild.rawBuild, nodeName)
                 """.formatted(admission.getExpectedNodeName()), false));
+        String expectedNodeName = admission.getExpectedNodeName();
+        var removal = ExtensionList.lookupSingleton(ReservedNodeRemoval.class);
+        removal.nodeName = expectedNodeName;
         var parameters = new ParametersAction(
                 new StringParameterValue("SOURCE_SHA", revision),
                 new StringParameterValue("WORKFLOW_CONFIGURATION", workflow));
@@ -140,7 +149,8 @@ public class InstaboxAllocateStepTest {
         String request = "fixture-profile-capacity";
         var profile = cloud.getProfiles().getFirst();
         // The Workflow's allocation was retired even though it never entered a node.
-        assertNull(jenkins.jenkins.getNode(admission.getExpectedNodeName()));
+        assertTrue("Timed out waiting for removal of " + expectedNodeName, removal.removed.await(10, TimeUnit.SECONDS));
+        assertNull(jenkins.jenkins.getNode(expectedNodeName));
         String name = cloud.reserveProfileAgent(request, "fixture-linux", workflow, revision);
         var node = (InstaboxAgent) jenkins.jenkins.getNode(name);
         String suffix = name.substring("instabox-".length()).replace("-", "").substring(0, 16);
@@ -238,5 +248,18 @@ public class InstaboxAllocateStepTest {
         assertEquals(java.util.List.of(holder), jenkins.jenkins.getNodes());
         assertFalse(holder.isRetiring());
         holder.terminate();
+    }
+
+    @TestExtension("profileReservationUsesTheAdmittedHeadBranchAndPreservesTheDefaultTemplate")
+    public static class ReservedNodeRemoval extends NodeListener {
+        private final CountDownLatch removed = new CountDownLatch(1);
+        private volatile String nodeName;
+
+        @Override
+        protected void onDeleted(Node node) {
+            if (node.getNodeName().equals(nodeName)) {
+                removed.countDown();
+            }
+        }
     }
 }
