@@ -40,6 +40,7 @@ public final class InstaboxCloud extends Cloud {
         this.credentialsId = InstaboxValidation.required(credentialsId, "credential reference");
         this.maxAgents = InstaboxValidation.range(maxAgents, 1, InstaboxValidation.MAX_AGENTS, "agent limit");
         this.profiles = validateProfiles(profiles);
+        this.profiles.forEach(InstaboxProfile::requireNativeAgent);
     }
 
     private Object readResolve() {
@@ -84,8 +85,9 @@ public final class InstaboxCloud extends Cloud {
     }
 
     private InstaboxProfile selectProfile(Label requested) {
+        // Keep older cloud configurations readable for cleanup. Never allocate a Mac profile.
         return profiles.stream()
-                .filter(profile -> profile.matches(requested))
+                .filter(profile -> !profile.usesMacRunner() && profile.matches(requested))
                 .findFirst()
                 .orElse(null);
     }
@@ -163,6 +165,7 @@ public final class InstaboxCloud extends Cloud {
                     "Per-request configuration requires one profile with explicit CPU and memory ceilings");
         }
         InstaboxProfile profile = profiles.getFirst();
+        profile.requireNativeAgent();
         if (InstaboxWindows.matches(profile.getTemplate())) {
             InstaboxWindows.validateSize(machine.getVcpus(), machine.getMemoryMiB());
         }

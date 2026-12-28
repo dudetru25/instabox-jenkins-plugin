@@ -542,6 +542,29 @@ public class InstaboxLifecycleTest {
     }
 
     @Test
+    public void savedMacProfileRemainsReadableButCannotAllocate() {
+        var xml = Jenkins.XSTREAM2.toXML(configuredCloud("saved-cloud"));
+        var saved = (InstaboxCloud) Jenkins.XSTREAM2.fromXML(xml.replace("fixture-linux", "shared instabox-macos"));
+        assertEquals("shared instabox-macos", saved.getProfiles().getFirst().getLabels());
+        assertFalse(saved.canProvision(cloudState("shared")));
+        assertTrue(saved.provision(cloudState("instabox-macos"), 1).isEmpty());
+        assertThrows(IllegalArgumentException.class, () -> saved.profileForReservation("shared"));
+        var machine = InstaboxMachineConfiguration.fromMap(Map.of(
+                "schemaVersion",
+                1,
+                "snapshotId",
+                "sn_" + "a".repeat(26),
+                "vcpus",
+                2,
+                "memoryMiB",
+                4096,
+                "diskGiB",
+                20));
+        assertThrows(IllegalArgumentException.class, () -> saved.profileForConfiguration(machine));
+        assertTrue(jenkins.jenkins.getNodes().isEmpty());
+    }
+
+    @Test
     public void profileLabelsRespectProviderEligibilityAndSharedCapacity() throws Exception {
         var cloud = new InstaboxCloud(
                 "fixture-profiles",

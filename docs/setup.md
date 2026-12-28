@@ -39,6 +39,10 @@ Give each profile a distinct name and at least one label unique within the cloud
 Separate labels with spaces. Use dedicated, writable absolute paths for both
 directories. To pin a template, use `id@version`.
 
+Keep `macos`, `instabox-macos` and `instabox-macos-large` out of native profiles.
+Use InstaBox Mac runners through GitHub Actions. Existing profiles with Mac
+labels or templates stay readable for cleanup and cannot allocate new agents.
+
 Choose a size available to your workspace or set both CPU and memory to `0`
 for provider defaults.
 
