@@ -143,6 +143,17 @@ public final class InstaboxProfile implements Describable<InstaboxProfile> {
         return Set.of(labels.split("\\s+"));
     }
 
+    boolean usesMacRunner() {
+        return template.matches("(?:instabox-)?macos(?:-large)?(?:@.*)?")
+                || labelAtoms().stream().anyMatch(atom -> atom.matches("(?i)(?:instabox-)?macos(?:-large)?"));
+    }
+
+    void requireNativeAgent() {
+        if (usesMacRunner()) {
+            throw new IllegalArgumentException("InstaBox macOS runners cannot be provisioned as Jenkins agents");
+        }
+    }
+
     boolean matches(Label requested) {
         return requested != null && requested.matches(Label.parse(labels));
     }

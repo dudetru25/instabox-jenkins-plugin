@@ -80,6 +80,24 @@ public class InstaboxCloudConfigurationTest {
     }
 
     @Test
+    public void macRunnersCannotBeConfiguredAsNativeAgents() {
+        for (var invalid : List.of(
+                profile("build", "linux instabox-macos", 1),
+                windowsProfile("INSTABOX-MACOS-LARGE windows", "C:\\Build", 4, 8192),
+                linuxProfile("macos", "/work/agent", 2, 4096, 15),
+                linuxProfile("macos@2026.1", "/work/agent", 2, 4096, 15))) {
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () -> new InstaboxCloud("fixture", "https://provider.invalid", "fixture", 1, List.of(invalid)));
+        }
+        var crossCompiler = profile("build", "linux macos-cross-compiler", 1);
+        assertEquals(
+                List.of(crossCompiler),
+                new InstaboxCloud("fixture", "https://provider.invalid", "fixture", 1, List.of(crossCompiler))
+                        .getProfiles());
+    }
+
+    @Test
     public void windowsProfilesAcceptDedicatedDrivePathsAndOnlyHeadlessSupportedSizes() {
         String directory = "C:\\Build Files\\Jenkins";
         for (int cpu : List.of(0, 4, 8, 16)) {
