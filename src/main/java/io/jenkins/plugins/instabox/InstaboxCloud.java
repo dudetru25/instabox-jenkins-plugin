@@ -212,6 +212,11 @@ public final class InstaboxCloud extends Cloud {
         return Math.max(0, slots);
     }
 
+    /** A short build can finish before another capacity check sees that its planned node was registered. */
+    synchronized void releasePending(String nodeName) {
+        if (pending != null) pending.remove(nodeName);
+    }
+
     synchronized void recordFailure(String profile, InstaboxClient.ApiException error) {
         recordLaunchFailure(profile, "HTTP " + error.statusCode());
     }

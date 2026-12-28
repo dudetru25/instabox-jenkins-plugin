@@ -32,7 +32,9 @@ public final class InstaboxRetention extends RetentionStrategy<SlaveComputer> im
             retire(computer, agent);
         } else if (agent.runtimeExpired(now)) {
             failed(computer, agent, "Agent runtime expired");
-        } else if (computer.isIdle() && computer.isOnline() && computer.getIdleStartMilliseconds() < now - 60_000) {
+        } else if (computer.isIdle()
+                && computer.isOnline()
+                && agent.idleExpired(computer.getIdleStartMilliseconds(), now)) {
             failed(computer, agent, "Agent idle timeout");
         } else if (computer.isOffline()) {
             if (agent.isUsed()) failed(computer, agent, "Agent connection lost");

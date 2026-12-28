@@ -51,6 +51,7 @@ Choose 4, 8 or 16 vCPUs with 2 GiB per vCPU for explicit sizing.
 Initialization runs in noninteractive PowerShell. The plugin checks Windows Server
 2025, Git, Java and both writable directories before launching over Git Bash.
 You can also specify an absolute path to `java.exe`.
+Keep the resized disk at `0`. A Windows disk grows only while its machine is stopped.
 
 ## Set limits
 

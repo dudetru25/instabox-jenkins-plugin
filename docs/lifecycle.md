@@ -8,9 +8,9 @@
 | --- | --- | --- |
 | Queue | Jenkins requests capacity for a label expression. | [Cloud](../src/main/java/io/jenkins/plugins/instabox/InstaboxCloud.java#L94) |
 | Match | The first matching profile owns the request. A full or blocked profile leaves it queued. | [Profile selection](../src/main/java/io/jenkins/plugins/instabox/InstaboxCloud.java#L86) |
-| Create | Jenkins saves the node identity and request before calling InstaBox. It records the machine and operation IDs from the reply. | [Provisioning](../src/main/java/io/jenkins/plugins/instabox/InstaboxAgent.java#L214) |
+| Create | Jenkins saves the node identity and request before calling InstaBox. It records the machine and operation IDs from the reply. | [Provisioning](../src/main/java/io/jenkins/plugins/instabox/InstaboxAgent.java#L219) |
 | Start | The plugin waits for readiness, prepares the machine, verifies the SSH host key and starts Jenkins Remoting. The API key stays on the controller. | [Launcher](../src/main/java/io/jenkins/plugins/instabox/InstaboxLauncher.java#L35) |
-| Retire | The agent stops accepting work after one task. The plugin checks ownership and verifies deletion before releasing the slot. | [Retention](../src/main/java/io/jenkins/plugins/instabox/InstaboxRetention.java#L77) · [Cleanup](../src/main/java/io/jenkins/plugins/instabox/InstaboxAgent.java#L452) |
+| Retire | The agent stops accepting work after one task. The plugin checks ownership and verifies deletion before releasing the slot. | [Retention](../src/main/java/io/jenkins/plugins/instabox/InstaboxRetention.java#L79) · [Cleanup](../src/main/java/io/jenkins/plugins/instabox/InstaboxAgent.java#L459) |
 
 Each cloud counts pending and registered agents, including those waiting for
 cleanup. [Reserved builds](pipelines.md#reserve-a-machine-for-one-build) share
@@ -39,9 +39,11 @@ and `DELETED`. A stopped machine or a missing lookup alone is insufficient.
 ## Recover from a failure
 
 - **Build stays queued.** Check labels, profile order, agent limits and cloud
-  diagnostics. Provider rejections delay retries for one minute. A failed,
-  timed-out or truncated preparation command blocks the profile. Fix the
-  command and save the cloud. These diagnostics clear on controller restart.
+  diagnostics. Provider rejections delay retries for one minute. After a
+  capacity or rate limit, the same agent retries until its provisioning
+  timeout. A failed, timed-out or truncated preparation command blocks the
+  profile. Fix the command and save the cloud. These diagnostics clear on
+  controller restart.
 - **Controller restarts.** Jenkins can retry an uncertain create with the saved
   request and idempotency key. It cannot resume work on a used agent.
   Keep the job name and folder stable so the saved report still matches the run.

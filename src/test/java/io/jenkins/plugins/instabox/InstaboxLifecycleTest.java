@@ -98,6 +98,27 @@ public class InstaboxLifecycleTest {
     }
 
     @Test
+    public void removedNodeReleasesItsPendingSlotAtOnce() throws Exception {
+        var cloud = cloud(1);
+        jenkins.jenkins.clouds.add(cloud);
+        var plan = cloud.provision(cloudState("fixture-linux"), 1).iterator().next();
+        var node = (InstaboxAgent) plan.future.get();
+        registerOffline(node);
+        node.terminate();
+        assertEquals(1, cloud.provision(cloudState("fixture-linux"), 1).size());
+    }
+
+    @Test
+    public void idleTimeoutStartsWhenTheAgentConnectsRatherThanWhenItsMachineBoots() throws Exception {
+        var node = offlineNode("instabox-fixture-slow-boot");
+        node.markConnected();
+        long now = System.currentTimeMillis();
+        long launchStarted = now - 180_000;
+        assertFalse(node.idleExpired(launchStarted, now));
+        assertTrue(node.idleExpired(launchStarted, now + 61_000));
+    }
+
+    @Test
     public void anUnregisteredPlanCannotSendACreateRequest() throws Exception {
         var cloud = cloud(1);
         var plan = cloud.provision(cloudState("fixture-linux"), 1).iterator().next();
@@ -229,7 +250,7 @@ public class InstaboxLifecycleTest {
 
     @Test
     public void rejectedCreationReleasesTheNodeWithoutInventingAMachine() throws Exception {
-        for (int status : List.of(400, 401, 403, 422)) {
+        for (int status : List.of(400, 401, 402, 403, 422)) {
             var node = offlineNode("instabox-rejected-" + status);
             var transport = new InstaboxClientTest.RecordingClient();
             transport.reply(status, "rejected");
@@ -242,8 +263,56 @@ public class InstaboxLifecycleTest {
     }
 
     @Test
+    public void capacityRefusalRetriesWithoutClaimingAnUncertainMachine() throws Exception {
+        var refusals = Map.of(
+                "instabox-fixture-windows-capacity", Map.entry(503, "{\"error\":{\"code\":\"no_capacity\"}}"),
+                "instabox-fixture-start-limit", Map.entry(429, "{\"error\":{\"code\":\"rate_limited\"}}"));
+        for (var refusal : refusals.entrySet()) {
+            var node = offlineNode(refusal.getKey());
+            var transport = new InstaboxClientTest.RecordingClient();
+            var api = new InstaboxClient("https://provider.invalid", "fixture-credential", transport);
+            int status = refusal.getValue().getKey();
+            transport.reply(status, refusal.getValue().getValue());
+            var failure = assertThrows(InstaboxClient.ApiException.class, () -> node.ensureMachine(api));
+            assertTrue("Capacity can return before the deadline", node.deferLaunchFailure(failure));
+            jenkins.jenkins.reload();
+            var restored = (InstaboxAgent) jenkins.jenkins.getNode(node.getNodeName());
+            // No credential exists here, so removal proves that no provider call was needed.
+            restored.terminate();
+            assertNull(jenkins.jenkins.getNode(node.getNodeName()));
+
+            var uncertain = offlineNode(refusal.getKey() + "-uncertain");
+            transport.reply(503, "original creation outcome unknown");
+            assertThrows(InstaboxClient.ApiException.class, () -> uncertain.ensureMachine(api));
+            transport.reply(status, refusal.getValue().getValue());
+            assertThrows(InstaboxClient.ApiException.class, () -> uncertain.ensureMachine(api));
+            assertThrows(IOException.class, uncertain::terminate);
+            assertSame(uncertain, jenkins.jenkins.getNode(uncertain.getNodeName()));
+        }
+    }
+
+    @Test
+    public void ambiguousCapacityReplyRetainsOwnership() throws Exception {
+        var replies = List.of(
+                Map.entry(429, ""),
+                Map.entry(429, "<html>proxy limit</html>"),
+                Map.entry(429, "{\"error\":{\"code\":\"unknown_limit\"}}"),
+                Map.entry(429, "{\"error\":{\"code\":\"no_capacity\"}}"),
+                Map.entry(503, "{\"error\":\"no_capacity\"}"));
+        for (int index = 0; index < replies.size(); index++) {
+            var node = offlineNode("instabox-fixture-ambiguous-" + index);
+            var transport = new InstaboxClientTest.RecordingClient();
+            transport.reply(replies.get(index).getKey(), replies.get(index).getValue());
+            var api = new InstaboxClient("https://provider.invalid", "fixture-credential", transport);
+            assertThrows(InstaboxClient.ApiException.class, () -> node.ensureMachine(api));
+            assertThrows(IOException.class, node::terminate);
+            assertSame(node, jenkins.jenkins.getNode(node.getNodeName()));
+        }
+    }
+
+    @Test
     public void rejectedReplayPreservesUncertainOwnershipAcrossRestart() throws Exception {
-        for (int status : List.of(400, 401, 403, 422)) {
+        for (int status : List.of(400, 401, 402, 403, 422)) {
             var node = offlineNode("instabox-uncertain-" + status);
             var transport = new InstaboxClientTest.RecordingClient();
             var api = new InstaboxClient("https://provider.invalid", "fixture-credential", transport);
