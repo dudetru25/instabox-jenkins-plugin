@@ -79,14 +79,21 @@ public final class InstaboxClient {
 
     public static final class ApiException extends IOException {
         private final int statusCode;
+        private final boolean capacityRefused;
 
-        ApiException(int statusCode, String operation) {
+        ApiException(int statusCode, String operation, boolean capacityRefused) {
             super("InstaBox " + operation + " failed (HTTP " + statusCode + ")");
             this.statusCode = statusCode;
+            this.capacityRefused = capacityRefused;
         }
 
         public int statusCode() {
             return statusCode;
+        }
+
+        /** The provider refused the request for now and documents that nothing was created. */
+        boolean capacityRefused() {
+            return capacityRefused;
         }
     }
 
@@ -421,9 +428,28 @@ public final class InstaboxClient {
         } catch (IOException failure) {
             throw new IOException("InstaBox API transport failed");
         }
-        if (!accepted.contains(response.statusCode())) throw new ApiException(response.statusCode(), method);
+        if (!accepted.contains(response.statusCode())) {
+            throw new ApiException(
+                    response.statusCode(), method, capacityRefused(response.statusCode(), response.body()));
+        }
         if (response.statusCode() == 404 || response.statusCode() == 204) return null;
         return response.body();
+    }
+
+    /** A proxy can answer after the provider accepted the request, so require the provider's own refusal code. */
+    private static boolean capacityRefused(int status, byte[] body) {
+        Set<String> refusals =
+                switch (status) {
+                    case 429 -> Set.of("quota_exceeded", "rate_limited", "concurrency_limit");
+                    case 503 -> Set.of("no_capacity", "template_unavailable");
+                    default -> Set.of();
+                };
+        if (refusals.isEmpty()) return false;
+        try {
+            return json(body).get("error") instanceof JSONObject error && refusals.contains(string(error, "code"));
+        } catch (IOException unrecognized) {
+            return false;
+        }
     }
 
     private static final class LimitedBody implements HttpResponse.BodySubscriber<byte[]> {

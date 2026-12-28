@@ -160,6 +160,11 @@ public final class InstaboxAgent extends AbstractCloudSlave {
         return connectedAt > 0 && now - connectedAt >= maxRunMinutes * 60_000L;
     }
 
+    /** Jenkins counts idle time from the start of the connection attempt, which includes the machine boot. */
+    boolean idleExpired(long idleStart, long now) {
+        return now - Math.max(idleStart, connectedAt) > 60_000;
+    }
+
     int bootstrapTimeoutSeconds() {
         return bootstrapTimeoutSeconds;
     }
@@ -236,12 +241,13 @@ public final class InstaboxAgent extends AbstractCloudSlave {
                 machine = client.create(getMachineName(), createRequest, getNodeName());
                 rememberMachine(machine);
             } catch (InstaboxClient.ApiException error) {
-                if (List.of(400, 401, 403, 422).contains(error.statusCode())) {
-                    // A rejection cannot resolve a previous ambiguous attempt (for example, a revoked key).
-                    if (!replay) {
-                        creationRequested = false;
-                        registeredNode().save();
-                    }
+                boolean rejected = List.of(400, 401, 402, 403, 422).contains(error.statusCode());
+                // A refusal cannot resolve a previous ambiguous attempt (for example, a revoked key).
+                if (!replay && (rejected || error.capacityRefused())) {
+                    creationRequested = false;
+                    registeredNode().save();
+                }
+                if (rejected) {
                     var cloud = Jenkins.get().getCloud(cloudName);
                     if (cloud instanceof InstaboxCloud instabox) instabox.recordFailure(profileName, error);
                 }
@@ -282,7 +288,7 @@ public final class InstaboxAgent extends AbstractCloudSlave {
     boolean deferLaunchFailure(IOException error) throws IOException {
         if (!retiring
                 && !used
-                && creationRequested
+                && (creationRequested || error instanceof InstaboxClient.ApiException api && api.capacityRefused())
                 && !(error instanceof InstaboxClient.CreationFailedException)
                 && System.currentTimeMillis() < provisioningDeadline()) {
             nextLaunchAt = System.currentTimeMillis() + 60_000;
@@ -433,6 +439,7 @@ public final class InstaboxAgent extends AbstractCloudSlave {
             // A report write must also be durable before freeing the slot.
             checkpoint();
             Jenkins.get().removeNode(this);
+            if (Jenkins.get().getCloud(cloudName) instanceof InstaboxCloud cloud) cloud.releasePending(getNodeName());
         } finally {
             lock.unlock();
         }
