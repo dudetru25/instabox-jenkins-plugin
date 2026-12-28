@@ -5,6 +5,8 @@ Keep credentials, internal hostnames, account identifiers, private repository re
 Use synthetic examples and Jenkins credential references.
 Ignore rules do not replace content review.
 
+See [setup and upgrades](docs/setup.md) and [failure recovery](docs/lifecycle.md#recover-from-a-failure) for operator instructions.
+
 ## Implementation
 
 Use Jenkins extension points for provisioning, agent connections, and retention.
@@ -89,8 +91,8 @@ Keep credentials, operational evidence and machine IDs out of the repository.
 1. Check the workspace plan, allowed CPU and memory pairs, and disk quota.
 2. Use a dedicated cloud with exactly one Linux profile and explicit CPU and
    memory ceilings. Reserve its label for qualification. A 200 GiB resize setting
-   also grows agents created through that label. The runtime limit is 5 to 120
-   minutes and includes the resize wait and agent initialization.
+   also grows agents created through that label. Allow time for disk growth and
+   initialization before the agent connects and the runtime limit starts.
 3. Put the agent workspace and temporary directory under the writable data mount.
 4. Use trusted admission to request `diskGiB: 200` for an approved snapshot.
    Verify the provider reports 200 GiB and the guest workspace uses `/data`.
@@ -98,7 +100,7 @@ Keep credentials, operational evidence and machine IDs out of the repository.
 5. Check that the build archives its outputs and retires its own allocation.
    Record the native run, provider cleanup and HPI checksum with the result.
 
-See [per-request machine configuration](README.md#per-request-machine-configuration)
+See [per-request machine configuration](docs/pipelines.md#per-request-machine-configuration)
 for resize behavior. The plugin allows up to five minutes for provider readback
 before agent initialization.
 
@@ -113,7 +115,7 @@ Use the [provider storage guide](https://instabox.sh/docs/machines/storage) and
 The Linux profile does not qualify the separate
 [macOS lease](https://instabox.sh/docs/machines/macos) API.
 
-### Source provenance
+## Source provenance
 
 `ci/check.sh` validates the requested `SOURCE_SHA` when supplied, then writes
 the full source revision into the HPI through Maven archive metadata.
@@ -122,27 +124,3 @@ Archives without an expanded full revision fail before Maven runs.
 The script checks the resulting manifest and writes `target/instabox.hpi.sha256`.
 Local builds with source changes remain development artifacts and cannot prove
 that their bytes came from an immutable committed tree.
-
-## Upgrade and failures
-
-Before upgrading, stop new allocations, drain existing agents and verify deletion
-of their machines. Replace flat cloud settings in Jenkins and Configuration as
-Code with a nonempty `profiles` list. The plugin does not convert old cloud XML
-or reconstruct missing node settings. Use trusted admission and
-`instaboxAllocate()` for build-specific requests.
-
-After a restart, the plugin retries an uncertain create with the saved request
-bytes and idempotency key. An agent must have its saved profile, machine name
-and creation request.
-
-Provider rejections delay the affected profile for one minute. A preparation
-command that fails, times out, or truncates its output stops new provisioning for
-that profile. Correct the settings and save the cloud to retry. These diagnostics
-are in memory, so a controller restart also permits a new attempt.
-Keep initialization small and run larger SDK setup as logged, admitted build steps.
-
-Unresolved cleanup keeps the node and its capacity slot. If a machine expires
-or someone deletes it outside Jenkins, a missing lookup cannot confirm the
-delete operation. Reconcile the machine and operation IDs with the provider
-before removing an ownership record. Also reconcile unresolved creates older
-than the provider's seven-day idempotency window.
