@@ -2,6 +2,7 @@ package io.jenkins.plugins.instabox;
 
 import static org.junit.Assert.*;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.net.Authenticator;
 import java.net.CookieHandler;
@@ -422,6 +423,25 @@ public class InstaboxClientTest {
             rejected.reply(201, wrong);
             assertThrows(IOException.class, () -> client(rejected).upload(ID, "/data/agent.jar", content));
         }
+    }
+
+    @Test
+    public void windowsUploadRequiresSuccessfulExitAndExactRemoteDigest() throws IOException {
+        byte[] jar = {0, 13, 10, 26, -1};
+        String digest = InstaboxClient.digest(jar);
+        var receipt = new ByteArrayInputStream(digest.getBytes(StandardCharsets.US_ASCII));
+        InstaboxWindows.verifyDigest(receipt, jar);
+        assertThrows(IOException.class, () -> InstaboxWindows.verifyExit(null, receipt));
+        assertThrows(IOException.class, () -> InstaboxWindows.verifyExit(1, receipt));
+        InstaboxWindows.verifyExit(0, receipt);
+        for (String invalid : List.of("", digest.substring(1), "0".repeat(64))) {
+            var stream = new ByteArrayInputStream(invalid.getBytes(StandardCharsets.US_ASCII));
+            assertThrows(IOException.class, () -> InstaboxWindows.verifyDigest(stream, jar));
+        }
+        var oversized = new ByteArrayInputStream((digest + "0").getBytes(StandardCharsets.US_ASCII));
+        InstaboxWindows.verifyDigest(oversized, jar);
+        assertEquals("Check only the receipt before closing stdin", 1, oversized.available());
+        assertThrows(IOException.class, () -> InstaboxWindows.verifyExit(0, oversized));
     }
 
     @Test

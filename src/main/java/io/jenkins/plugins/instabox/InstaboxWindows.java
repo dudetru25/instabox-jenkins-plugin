@@ -2,8 +2,11 @@ package io.jenkins.plugins.instabox;
 
 import com.trilead.ssh2.ChannelCondition;
 import com.trilead.ssh2.Connection;
+import java.io.EOFException;
 import java.io.IOException;
+import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.StreamCorruptedException;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.Set;
@@ -86,9 +89,20 @@ final class InstaboxWindows {
         return powershell("""
                 $path = '@WORK@\\agent.jar'
                 $file = [IO.File]::Open($path, 'Create', 'Write', 'None')
-                try { [Console]::OpenStandardInput().CopyTo($file) } finally { $file.Dispose() }
-                if ((Get-Item -LiteralPath $path).Length -ne @SIZE@ -or
-                    (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne '@DIGEST@') { exit 1 }
+                try {
+                    $source = [Console]::OpenStandardInput()
+                    $buffer = [byte[]]::new(65536)
+                    $remaining = @SIZE@
+                    while ($remaining -gt 0) {
+                        $count = $source.Read($buffer, 0, [Math]::Min($buffer.Length, $remaining))
+                        if ($count -eq 0) { exit 1 }
+                        $file.Write($buffer, 0, $count)
+                        $remaining -= $count
+                    }
+                } finally { $file.Dispose() }
+                $digest = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ((Get-Item -LiteralPath $path).Length -ne @SIZE@ -or $digest -cne '@DIGEST@') { exit 1 }
+                [Console]::Out.Write($digest)
                 """.replace("@WORK@", path(directory))
                 .replace("@SIZE@", Integer.toString(jar.length))
                 .replace("@DIGEST@", InstaboxClient.digest(jar)));
@@ -99,19 +113,35 @@ final class InstaboxWindows {
         var deadline = Timer.get().schedule(session::close, 90, TimeUnit.SECONDS);
         try {
             session.execCommand(uploadCommand(directory, jar));
-            session.pipeStdout(OutputStream.nullOutputStream());
             session.pipeStderr(OutputStream.nullOutputStream());
+            var receipt = session.getStdout();
+            // A gateway can withhold stdin EOF or wait for it before reporting the exit status.
             try (var input = session.getStdin()) {
                 input.write(jar);
+                input.flush();
+                verifyDigest(receipt, jar);
             }
             session.waitForCondition(ChannelCondition.EXIT_STATUS | ChannelCondition.CLOSED, 90_000);
-            if (!Integer.valueOf(0).equals(session.getExitStatus())) {
-                throw new IOException("Windows agent upload was not verified");
-            }
+            Integer status = session.getExitStatus();
+            session.close(); // Finish stdout without waiting for a separate remote EOF.
+            verifyExit(status, receipt);
         } finally {
             deadline.cancel(false);
             session.close();
         }
+    }
+
+    static void verifyDigest(InputStream receipt, byte[] jar) throws IOException {
+        String digest = InstaboxClient.digest(jar);
+        if (!digest.equals(new String(receipt.readNBytes(digest.length()), StandardCharsets.US_ASCII))) {
+            throw new StreamCorruptedException("Windows agent digest missing or incorrect");
+        }
+    }
+
+    static void verifyExit(Integer status, InputStream receipt) throws IOException {
+        if (status == null) throw new EOFException("Windows agent upload returned no exit status");
+        if (status != 0) throw new IOException("Windows agent upload failed");
+        if (receipt.read() != -1) throw new StreamCorruptedException("Unexpected Windows agent output");
     }
 
     private static String marker(String name) {
