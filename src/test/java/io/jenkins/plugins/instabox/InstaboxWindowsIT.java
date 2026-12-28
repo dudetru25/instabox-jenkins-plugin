@@ -10,11 +10,14 @@ import hudson.slaves.SlaveComputer;
 import hudson.tasks.BatchFile;
 import java.io.File;
 import java.io.IOException;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import net.sf.json.JSONObject;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -41,6 +44,40 @@ public class InstaboxWindowsIT {
             return process.exitValue();
         } finally {
             process.destroyForcibly();
+        }
+    }
+
+    // Execute the exact /exec request locally with Git Bash and Windows PowerShell.
+    private static final class WindowsTransport extends InstaboxClientTest.RecordingClient {
+        private final String bash;
+
+        WindowsTransport(String bash) {
+            this.bash = bash;
+        }
+
+        @Override
+        public <T> HttpResponse<T> send(HttpRequest request, HttpResponse.BodyHandler<T> handler)
+                throws IOException, InterruptedException {
+            var body = JSONObject.fromObject(InstaboxClientTest.readBody(request));
+            var process = new ProcessBuilder(bash, "-c", body.getString("cmd"))
+                    .redirectError(ProcessBuilder.Redirect.DISCARD)
+                    .start();
+            try {
+                var input = process.getOutputStream();
+                input.write(body.getString("stdin").getBytes(StandardCharsets.US_ASCII));
+                input.flush();
+                assertTrue("Transfer must finish without EOF", process.waitFor(25, TimeUnit.SECONDS));
+                var response = new JSONObject();
+                response.put("exitCode", process.exitValue());
+                response.put("timedOut", false);
+                response.put("truncated", false);
+                response.put("stderr", "");
+                response.put("stdout", new String(process.getInputStream().readAllBytes(), StandardCharsets.US_ASCII));
+                reply(200, response.toString());
+                return super.send(request, handler);
+            } finally {
+                process.destroyForcibly();
+            }
         }
     }
 
@@ -77,22 +114,15 @@ public class InstaboxWindowsIT {
         assertEquals(0, run(InstaboxWindows.prepare(directory, temp, java), empty));
         assertNotEquals(0, run(InstaboxWindows.prepare(directory, temp, directory + "\\missing\\java.exe"), empty));
         byte[] jar = new Slave.JnlpJar("agent.jar").readFully();
-        assertNotEquals(0, run(InstaboxWindows.uploadCommand(directory, jar), empty));
-        assertNotEquals(0, run(InstaboxWindows.uploadCommand(directory, jar), new byte[jar.length]));
-        var transfer = new ProcessBuilder(bash, "-c", InstaboxWindows.uploadCommand(directory, jar))
-                .redirectError(ProcessBuilder.Redirect.DISCARD)
-                .start();
-        try {
-            var input = transfer.getOutputStream();
-            input.write(jar);
-            input.flush();
-            assertTrue("Upload must finish without SSH EOF", transfer.waitFor(25, TimeUnit.SECONDS));
-            var receipt = transfer.getInputStream();
-            InstaboxWindows.verifyDigest(receipt, jar);
-            InstaboxWindows.verifyExit(transfer.exitValue(), receipt);
-        } finally {
-            transfer.destroyForcibly();
-        }
+        var transport = new WindowsTransport(bash);
+        var client = new InstaboxClient("https://provider.invalid", "synthetic-api-credential", transport);
+        InstaboxWindows.upload(client, "m_00000000000000000000000000", directory, jar);
+        assertTrue(transport.requests.size() > 1);
+        var second = JSONObject.fromObject(InstaboxClientTest.readBody(transport.requests.get(1)));
+        // Replaying an old chunk cannot append to a file already past the expected offset.
+        assertNotEquals(
+                0, run(second.getString("cmd"), second.getString("stdin").getBytes(StandardCharsets.US_ASCII)));
+        assertNotEquals(0, run(second.getString("cmd"), empty));
         assertArrayEquals(jar, Files.readAllBytes(root.resolve("agent.jar")));
         String name = "instabox-" + UUID.randomUUID();
         var profile = new InstaboxProfile(

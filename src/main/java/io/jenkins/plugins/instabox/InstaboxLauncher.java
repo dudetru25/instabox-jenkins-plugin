@@ -55,14 +55,14 @@ public final class InstaboxLauncher extends ComputerLauncher {
                 client.execute(machine.id(), command, agent.bootstrapTimeoutSeconds());
                 stage = "agent directory";
                 client.execute(machine.id(), prepareCommand(agent), 30);
-                if (!agent.isWindows()) {
-                    stage = "agent upload";
-                    client.upload(
-                            machine.id(),
-                            agent.agentDirectory() + "/agent.jar",
-                            new Slave.JnlpJar("agent.jar").readFully());
-                    agent.markPrepared();
+                stage = "agent upload";
+                byte[] jar = new Slave.JnlpJar("agent.jar").readFully();
+                if (agent.isWindows()) {
+                    InstaboxWindows.upload(client, machine.id(), agent.agentDirectory(), jar);
+                } else {
+                    client.upload(machine.id(), agent.agentDirectory() + "/agent.jar", jar);
                 }
+                agent.markPrepared();
             }
             stage = "SSH token";
             token = client.sshToken(machine.id());
@@ -72,11 +72,6 @@ public final class InstaboxLauncher extends ComputerLauncher {
             connection.connect((host, port, algorithm, key) -> verifyHostKey(expected, key), 30_000, 30_000);
             if (!connection.authenticateWithNone(token.token()))
                 throw new IOException("SSH gateway rejected authentication");
-            if (agent.isWindows() && !agent.isPrepared()) {
-                stage = "agent upload";
-                InstaboxWindows.upload(connection, agent.agentDirectory(), new Slave.JnlpJar("agent.jar").readFully());
-                agent.markPrepared();
-            }
             stage = "agent channel";
             Session session = connection.openSession();
             session.execCommand(launchCommand(agent));

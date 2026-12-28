@@ -2,7 +2,7 @@ package io.jenkins.plugins.instabox;
 
 import static org.junit.Assert.*;
 
-import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.Authenticator;
 import java.net.CookieHandler;
@@ -426,22 +426,41 @@ public class InstaboxClientTest {
     }
 
     @Test
-    public void windowsUploadRequiresSuccessfulExitAndExactRemoteDigest() throws IOException {
-        byte[] jar = {0, 13, 10, 26, -1};
+    public void windowsUploadUsesBoundedTextAndRequiresTheFullFileDigest() throws Exception {
+        byte[] jar = new byte[1024 * 1024 + 7];
+        for (int i = 0; i < jar.length; i++) jar[i] = (byte) (i * 13 + (i >> 19));
         String digest = InstaboxClient.digest(jar);
-        var receipt = new ByteArrayInputStream(digest.getBytes(StandardCharsets.US_ASCII));
-        InstaboxWindows.verifyDigest(receipt, jar);
-        assertThrows(IOException.class, () -> InstaboxWindows.verifyExit(null, receipt));
-        assertThrows(IOException.class, () -> InstaboxWindows.verifyExit(1, receipt));
-        InstaboxWindows.verifyExit(0, receipt);
-        for (String invalid : List.of("", digest.substring(1), "0".repeat(64))) {
-            var stream = new ByteArrayInputStream(invalid.getBytes(StandardCharsets.US_ASCII));
-            assertThrows(IOException.class, () -> InstaboxWindows.verifyDigest(stream, jar));
+        String success = "{\"stdout\":\"\",\"stderr\":\"\",\"exitCode\":0,\"timedOut\":false,\"truncated\":false}";
+        RecordingClient transport = new RecordingClient();
+        transport.reply(200, success);
+        transport.reply(200, success);
+        transport.reply(200, success.replace("\"stdout\":\"\"", "\"stdout\":\"" + digest + "\\r\\n\""));
+        InstaboxWindows.upload(client(transport), ID, "C:\\Agent Work", jar);
+        assertEquals(3, transport.requests.size());
+        var bytes = new ByteArrayOutputStream();
+        for (var request : transport.requests) {
+            assertEquals("POST", request.method());
+            assertEquals("/v1/machines/" + ID + "/exec", request.uri().getPath());
+            JSONObject body = JSONObject.fromObject(readBody(request));
+            String input = body.getString("stdin");
+            assertTrue(input.length() < 1024 * 1024);
+            bytes.write(java.util.Base64.getDecoder().decode(input));
         }
-        var oversized = new ByteArrayInputStream((digest + "0").getBytes(StandardCharsets.US_ASCII));
-        InstaboxWindows.verifyDigest(oversized, jar);
-        assertEquals("Check only the receipt before closing stdin", 1, oversized.available());
-        assertThrows(IOException.class, () -> InstaboxWindows.verifyExit(0, oversized));
+        assertArrayEquals(jar, bytes.toByteArray());
+        byte[] small = {0, 13, -1};
+        String correct = InstaboxClient.digest(small);
+        for (String receipt : List.of("", digest, "0".repeat(64), correct + "0", correct + "\\nextra")) {
+            var rejected = new RecordingClient();
+            rejected.reply(200, success.replace("\"stdout\":\"\"", "\"stdout\":\"" + receipt + "\""));
+            assertThrows(
+                    IOException.class, () -> InstaboxWindows.upload(client(rejected), ID, "C:\\Agent Work", small));
+        }
+        var failed = new RecordingClient();
+        failed.reply(200, success.replace("\"exitCode\":0", "\"exitCode\":1"));
+        assertThrows(
+                InstaboxClient.PreparationFailedException.class,
+                () -> InstaboxWindows.upload(client(failed), ID, "C:\\Agent Work", jar));
+        assertEquals(1, failed.requests.size());
     }
 
     @Test
@@ -453,6 +472,7 @@ public class InstaboxClientTest {
         client(transport).execute(ID, "java -version", 60);
         JSONObject body = JSONObject.fromObject(readBody(transport.requests.getFirst()));
         assertEquals("java -version", body.getString("cmd"));
+        assertFalse(body.has("stdin"));
         assertEquals(60, body.getInt("timeoutSeconds"));
         for (String failed : List.of(
                 successful.replace("\"exitCode\":0", "\"exitCode\":1"),

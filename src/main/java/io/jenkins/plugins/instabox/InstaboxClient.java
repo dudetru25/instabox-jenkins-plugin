@@ -373,12 +373,18 @@ public final class InstaboxClient {
     }
 
     public void execute(String machineId, String command, int timeoutSeconds) throws IOException, InterruptedException {
+        execute(machineId, command, timeoutSeconds, null);
+    }
+
+    String execute(String machineId, String command, int timeoutSeconds, String stdin)
+            throws IOException, InterruptedException {
         requireId(machineId, "m_");
         if (command == null || command.isBlank() || timeoutSeconds < 1 || timeoutSeconds > 600) {
             throw new IllegalArgumentException("Invalid agent preparation command");
         }
         JSONObject body = new JSONObject();
         body.put("cmd", command);
+        if (stdin != null) body.put("stdin", stdin);
         body.put("timeoutSeconds", timeoutSeconds);
         JSONObject result = json(call(
                 "POST",
@@ -389,11 +395,12 @@ public final class InstaboxClient {
                 null,
                 timeoutSeconds + 15,
                 Set.of(200)));
-        string(result, "stdout");
+        String stdout = string(result, "stdout");
         string(result, "stderr");
         if (integer(result, "exitCode") != 0 || bool(result, "timedOut") || bool(result, "truncated")) {
             throw new PreparationFailedException();
         }
+        return stdout;
     }
 
     static final class PreparationFailedException extends IOException {
