@@ -1,0 +1,61 @@
+# Set up InstaBox agents
+
+Use Jenkins 2.580.2 or newer. The controller and each agent need Java 21 or newer.
+The controller must be able to reach the InstaBox API and SSH gateway.
+
+**Upgrading an existing installation?** Stop new allocations, drain the agents
+and verify machine deletion first. Replace flat cloud settings in Jenkins and
+Configuration as Code with a nonempty `profiles` list. The plugin cannot migrate
+old cloud XML or reconstruct old nodes.
+
+## Add the cloud
+
+1. Get `instabox.hpi` from a [verified build](../CONTRIBUTING.md#checks) or a
+   [release](https://github.com/dudetru25/instabox-jenkins-plugin/releases).
+2. Upload the file under **Manage Jenkins → Plugins → Advanced settings**.
+3. Save the InstaBox API key as a **Secret text** credential with **System** scope.
+4. Under **Manage Jenkins → Clouds**, add an **InstaBox** cloud. Enter a name,
+   the HTTPS API origin without a path, the credential ID and an agent limit of 1–50.
+5. Add at least one profile before saving the cloud.
+
+## Add a profile
+
+These examples assume Git and Java 21 are on `PATH`. The initialization command
+checks Java. If the template lacks a required tool, install it during initialization.
+Keep credentials and signing keys out of templates and commands.
+
+| Setting | Linux | Windows Server 2025 |
+| --- | --- | --- |
+| Name | `linux` | `windows` |
+| Labels | `linux-build instabox` | `windows-build instabox` |
+| Template | `universal` | `windows` |
+| vCPUs / memory in MiB | `2` / `4096` | `4` / `8192` |
+| Remote agent directory | `/data/jenkins-work` | `C:\Jenkins Work` |
+| Temporary directory | `/data/jenkins-temp` | `C:\Jenkins Temp` |
+| Java executable | `java` | `java` |
+| Initialization command | `java --version` | `java --version` |
+
+Give each profile a distinct name and at least one label unique within the cloud.
+Separate labels with spaces. Use dedicated, writable absolute paths for both
+directories. To pin a template, use `id@version`.
+
+Choose a size available to your workspace or set both CPU and memory to `0`
+for provider defaults.
+
+[Windows agents](https://instabox.sh/docs/machines/windows) run headless.
+Choose 4, 8 or 16 vCPUs with 2 GiB per vCPU for explicit sizing.
+Initialization runs in noninteractive PowerShell. The plugin checks Windows Server
+2025, Git, Java and both writable directories before launching over Git Bash.
+You can also specify an absolute path to `java.exe`.
+
+## Set limits
+
+| Setting | Example | Allowed values |
+| --- | --- | --- |
+| Resized disk (GiB) | `0` | `0` keeps the included disk. Set 21–1024 to grow it before initialization. |
+| Profile agent limit | `0` | `0` shares the cloud limit. Set 1–50 to cap this profile. |
+| Runtime (minutes) | `30` | 5–120 from the first connection. |
+| Provisioning timeout (minutes) | `10` | 1–60 from node creation. |
+| Bootstrap timeout (seconds) | `300` | 1–600 for the initialization command. |
+
+Save the cloud and use the [Pipeline examples](pipelines.md) to select an agent.
