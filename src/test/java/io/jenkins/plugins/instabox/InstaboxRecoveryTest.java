@@ -9,6 +9,8 @@ import hudson.slaves.RetentionStrategy;
 import hudson.slaves.SlaveComputer;
 import java.io.IOException;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
@@ -137,6 +139,65 @@ public class InstaboxRecoveryTest {
         String page = jenkins.createWebClient().goTo(build.getUrl()).asNormalizedText();
         assertTrue(page.contains("Machine deletion verified"));
         assertFalse(page.contains("missing-credential"));
+    }
+
+    @Test
+    public void duplicateRetirementWaitsForTheDeletionCheckpoint() throws Exception {
+        var node = node(false);
+        var run = jenkins.buildAndAssertSuccess(jenkins.createFreeStyleProject());
+        node.bindOwner(run, SHA);
+        created(node);
+        node.requestRetirement();
+        machine(NODE);
+        operation(202, DELETE, "delete", "queued");
+        deleted(DELETE);
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var delayed = new InstaboxClientTest.RecordingClient() {
+            @Override
+            public <T> java.net.http.HttpResponse<T> send(
+                    java.net.http.HttpRequest request, java.net.http.HttpResponse.BodyHandler<T> handler)
+                    throws IOException, InterruptedException {
+                if (request.uri().getPath().equals("/v1/operations/" + DELETE)) {
+                    entered.countDown();
+                    if (!release.await(30, TimeUnit.SECONDS)) throw new IOException("Deletion fixture timed out");
+                }
+                return transport.send(request, handler);
+            }
+        };
+        var client = new InstaboxClient("https://provider.invalid", "fixture-credential", delayed);
+        var report = run.getAction(InstaboxRunAction.class);
+        try (var executor = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+            var reconciliation = executor.submit(() -> {
+                node.reconcile(client);
+                return null;
+            });
+            var started = new CountDownLatch(1);
+            assertTrue(entered.await(30, TimeUnit.SECONDS));
+            var duplicate = executor.submit(() -> {
+                started.countDown();
+                node.terminate();
+                return null;
+            });
+            try {
+                assertTrue(started.await(5, TimeUnit.SECONDS));
+                assertThrows(
+                        java.util.concurrent.TimeoutException.class, () -> duplicate.get(300, TimeUnit.MILLISECONDS));
+                assertSame(node, jenkins.jenkins.getNode(NODE));
+                assertEquals("PENDING", report.getCleanup());
+            } finally {
+                release.countDown();
+            }
+            reconciliation.get(30, TimeUnit.SECONDS);
+            duplicate.get(30, TimeUnit.SECONDS);
+        }
+        assertEquals("DELETED", report.getCleanup());
+        assertNull(jenkins.jenkins.getNode(NODE));
+        assertEquals(
+                1,
+                transport.requests.stream()
+                        .filter(r -> r.method().equals("DELETE"))
+                        .count());
     }
 
     @Test

@@ -421,7 +421,8 @@ public final class InstaboxAgent extends AbstractCloudSlave {
     }
 
     synchronized void requestRetirement() throws IOException {
-        if (Jenkins.get().getNode(getNodeName()) != this) return;
+        // Do not race a completed retirement's removeNode with another config.xml write.
+        if (cleanup != null || Jenkins.get().getNode(getNodeName()) != this) return;
         retiring = true;
         var computer = toComputer();
         if (computer instanceof hudson.slaves.SlaveComputer slave) slave.setAcceptingTasks(false);
@@ -457,6 +458,17 @@ public final class InstaboxAgent extends AbstractCloudSlave {
 
     /** Retry one bounded cleanup pass. The saved operation survives both timeout and controller restart. */
     void reconcile(InstaboxClient client) throws IOException, InterruptedException {
+        // A concurrent terminate must not remove the node during the final checkpoint.
+        ReentrantLock lock = providerLock();
+        lock.lockInterruptibly();
+        try {
+            reconcileLocked(client);
+        } finally {
+            lock.unlock();
+        }
+    }
+
+    private void reconcileLocked(InstaboxClient client) throws IOException, InterruptedException {
         if (!retiring || !creationRequested) throw new IOException("Missing InstaBox retirement request");
         if (cleanup != null) return;
         if (machineId == null) {
