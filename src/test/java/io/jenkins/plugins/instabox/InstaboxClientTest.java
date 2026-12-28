@@ -434,7 +434,7 @@ public class InstaboxClientTest {
         RecordingClient transport = new RecordingClient();
         transport.reply(200, success);
         transport.reply(200, success);
-        transport.reply(200, success.replace("\"stdout\":\"\"", "\"stdout\":\"" + digest + "\""));
+        transport.reply(200, success.replace("\"stdout\":\"\"", "\"stdout\":\"" + digest + "\\r\\n\""));
         InstaboxWindows.upload(client(transport), ID, "C:\\Agent Work", jar);
         assertEquals(3, transport.requests.size());
         var bytes = new ByteArrayOutputStream();
@@ -447,12 +447,13 @@ public class InstaboxClientTest {
             bytes.write(java.util.Base64.getDecoder().decode(input));
         }
         assertArrayEquals(jar, bytes.toByteArray());
-        for (String receipt : List.of("", digest, "0".repeat(64), digest + "0")) {
+        byte[] small = {0, 13, -1};
+        String correct = InstaboxClient.digest(small);
+        for (String receipt : List.of("", digest, "0".repeat(64), correct + "0", correct + "\\nextra")) {
             var rejected = new RecordingClient();
             rejected.reply(200, success.replace("\"stdout\":\"\"", "\"stdout\":\"" + receipt + "\""));
             assertThrows(
-                    IOException.class,
-                    () -> InstaboxWindows.upload(client(rejected), ID, "C:\\Agent Work", new byte[] {0, 13, -1}));
+                    IOException.class, () -> InstaboxWindows.upload(client(rejected), ID, "C:\\Agent Work", small));
         }
         var failed = new RecordingClient();
         failed.reply(200, success.replace("\"exitCode\":0", "\"exitCode\":1"));

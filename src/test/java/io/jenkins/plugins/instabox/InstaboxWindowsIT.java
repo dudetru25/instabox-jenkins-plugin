@@ -63,10 +63,10 @@ public class InstaboxWindowsIT {
                     .redirectError(ProcessBuilder.Redirect.DISCARD)
                     .start();
             try {
-                try (var input = process.getOutputStream()) {
-                    input.write(body.getString("stdin").getBytes(StandardCharsets.US_ASCII));
-                }
-                assertTrue(process.waitFor(25, TimeUnit.SECONDS));
+                var input = process.getOutputStream();
+                input.write(body.getString("stdin").getBytes(StandardCharsets.US_ASCII));
+                input.flush();
+                assertTrue("Transfer must finish without EOF", process.waitFor(25, TimeUnit.SECONDS));
                 var response = new JSONObject();
                 response.put("exitCode", process.exitValue());
                 response.put("timedOut", false);

@@ -88,9 +88,12 @@ final class InstaboxWindows {
         int offset = 0;
         while (offset < jar.length) {
             int end = offset + Math.min(512 * 1024, jar.length - offset);
+            String input = Base64.getEncoder().encodeToString(Arrays.copyOfRange(jar, offset, end));
             String command = powershell("""
                     $path = '@WORK@\\agent.jar'
-                    $bytes = [Convert]::FromBase64String([Console]::In.ReadToEnd())
+                    $chars = [char[]]::new(@CHARS@)
+                    if ([Console]::In.ReadBlock($chars, 0, $chars.Length) -ne $chars.Length) { exit 1 }
+                    $bytes = [Convert]::FromBase64CharArray($chars, 0, $chars.Length)
                     if ($bytes.Length -ne @LENGTH@) { exit 1 }
                     $file = [IO.File]::Open($path, '@MODE@', 'Write', 'None')
                     try {
@@ -105,12 +108,13 @@ final class InstaboxWindows {
                     """.replace("@WORK@", work)
                     .replace("@MODE@", offset == 0 ? "Create" : "Open")
                     .replace("@OFFSET@", Integer.toString(offset))
+                    .replace("@CHARS@", Integer.toString(input.length()))
                     .replace("@LENGTH@", Integer.toString(end - offset))
                     .replace("@END@", Integer.toString(end))
                     .replace("@SIZE@", Integer.toString(jar.length)));
-            String input = Base64.getEncoder().encodeToString(Arrays.copyOfRange(jar, offset, end));
             String expected = end == jar.length ? InstaboxClient.digest(jar) : "";
-            if (!expected.equals(client.execute(machineId, command, 30, input))) {
+            String receipt = client.execute(machineId, command, 30, input);
+            if (!receipt.equals(expected) && !receipt.equals(expected + "\n") && !receipt.equals(expected + "\r\n")) {
                 throw new StreamCorruptedException("Windows agent receipt missing or incorrect");
             }
             offset = end;
