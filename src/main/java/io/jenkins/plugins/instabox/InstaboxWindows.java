@@ -1,19 +1,13 @@
 package io.jenkins.plugins.instabox;
 
-import com.trilead.ssh2.ChannelCondition;
-import com.trilead.ssh2.Connection;
-import java.io.EOFException;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
 import java.io.StreamCorruptedException;
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Set;
-import java.util.concurrent.TimeUnit;
-import jenkins.util.Timer;
 
-/** The Windows template exposes Git Bash over SSH. Keep remoting's binary streams out of PowerShell. */
+/** The Windows template runs setup via PowerShell and Remoting through Git Bash over SSH. */
 final class InstaboxWindows {
     private InstaboxWindows() {}
 
@@ -85,63 +79,42 @@ final class InstaboxWindows {
                 .replace("@TEMP@", path(temporary)));
     }
 
-    static String uploadCommand(String directory, byte[] jar) {
-        return powershell("""
-                $path = '@WORK@\\agent.jar'
-                $file = [IO.File]::Open($path, 'Create', 'Write', 'None')
-                try {
-                    $source = [Console]::OpenStandardInput()
-                    $buffer = [byte[]]::new(65536)
-                    $remaining = @SIZE@
-                    while ($remaining -gt 0) {
-                        $count = $source.Read($buffer, 0, [Math]::Min($buffer.Length, $remaining))
-                        if ($count -eq 0) { exit 1 }
-                        $file.Write($buffer, 0, $count)
-                        $remaining -= $count
+    // The command API accepts at most 1 MiB of UTF-8 stdin. Send the controller's bytes
+    // as text and verify the whole file before opening the SSH channel for Remoting.
+    static void upload(InstaboxClient client, String machineId, String directory, byte[] jar)
+            throws IOException, InterruptedException {
+        if (jar.length == 0) throw new IllegalArgumentException("The Windows agent is empty");
+        String work = path(directory);
+        int offset = 0;
+        while (offset < jar.length) {
+            int end = offset + Math.min(512 * 1024, jar.length - offset);
+            String command = powershell("""
+                    $path = '@WORK@\\agent.jar'
+                    $bytes = [Convert]::FromBase64String([Console]::In.ReadToEnd())
+                    if ($bytes.Length -ne @LENGTH@) { exit 1 }
+                    $file = [IO.File]::Open($path, '@MODE@', 'Write', 'None')
+                    try {
+                        if ($file.Length -ne @OFFSET@) { exit 1 }
+                        $file.Position = @OFFSET@
+                        $file.Write($bytes, 0, $bytes.Length)
+                        if ($file.Length -ne @END@) { exit 1 }
+                    } finally { $file.Dispose() }
+                    if (@END@ -eq @SIZE@) {
+                        [Console]::Out.Write((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant())
                     }
-                } finally { $file.Dispose() }
-                $digest = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
-                if ((Get-Item -LiteralPath $path).Length -ne @SIZE@ -or $digest -cne '@DIGEST@') { exit 1 }
-                [Console]::Out.Write($digest)
-                """.replace("@WORK@", path(directory))
-                .replace("@SIZE@", Integer.toString(jar.length))
-                .replace("@DIGEST@", InstaboxClient.digest(jar)));
-    }
-
-    static void upload(Connection connection, String directory, byte[] jar) throws IOException, InterruptedException {
-        var session = connection.openSession();
-        var deadline = Timer.get().schedule(session::close, 90, TimeUnit.SECONDS);
-        try {
-            session.execCommand(uploadCommand(directory, jar));
-            session.pipeStderr(OutputStream.nullOutputStream());
-            var receipt = session.getStdout();
-            // A gateway can withhold stdin EOF or wait for it before reporting the exit status.
-            try (var input = session.getStdin()) {
-                input.write(jar);
-                input.flush();
-                verifyDigest(receipt, jar);
+                    """.replace("@WORK@", work)
+                    .replace("@MODE@", offset == 0 ? "Create" : "Open")
+                    .replace("@OFFSET@", Integer.toString(offset))
+                    .replace("@LENGTH@", Integer.toString(end - offset))
+                    .replace("@END@", Integer.toString(end))
+                    .replace("@SIZE@", Integer.toString(jar.length)));
+            String input = Base64.getEncoder().encodeToString(Arrays.copyOfRange(jar, offset, end));
+            String expected = end == jar.length ? InstaboxClient.digest(jar) : "";
+            if (!expected.equals(client.execute(machineId, command, 30, input))) {
+                throw new StreamCorruptedException("Windows agent receipt missing or incorrect");
             }
-            session.waitForCondition(ChannelCondition.EXIT_STATUS | ChannelCondition.CLOSED, 90_000);
-            Integer status = session.getExitStatus();
-            session.close(); // Finish stdout without waiting for a separate remote EOF.
-            verifyExit(status, receipt);
-        } finally {
-            deadline.cancel(false);
-            session.close();
+            offset = end;
         }
-    }
-
-    static void verifyDigest(InputStream receipt, byte[] jar) throws IOException {
-        String digest = InstaboxClient.digest(jar);
-        if (!digest.equals(new String(receipt.readNBytes(digest.length()), StandardCharsets.US_ASCII))) {
-            throw new StreamCorruptedException("Windows agent digest missing or incorrect");
-        }
-    }
-
-    static void verifyExit(Integer status, InputStream receipt) throws IOException {
-        if (status == null) throw new EOFException("Windows agent upload returned no exit status");
-        if (status != 0) throw new IOException("Windows agent upload failed");
-        if (receipt.read() != -1) throw new StreamCorruptedException("Unexpected Windows agent output");
     }
 
     private static String marker(String name) {
@@ -152,7 +125,8 @@ final class InstaboxWindows {
     static String launch(String name, String directory, String temporary, String java) {
         return "cd '" + path(directory) + "' && export MSYS2_ARG_CONV_EXCL='*' TMP='" + path(temporary)
                 + "' TEMP='" + temporary + "' TMPDIR='" + temporary + "' && exec '" + javaPath(java)
-                + "' '" + marker(name) + "' '-Djava.io.tmpdir=" + temporary + "' -jar agent.jar -workDir '" + directory
+                + "' '" + marker(name) + "' '-Djava.io.tmpdir=" + temporary + "' -jar agent.jar -text -workDir '"
+                + directory
                 + "'";
     }
 
