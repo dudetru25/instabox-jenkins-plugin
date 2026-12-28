@@ -2,9 +2,11 @@ package io.jenkins.plugins.instabox;
 
 import com.trilead.ssh2.ChannelCondition;
 import com.trilead.ssh2.Connection;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.io.StreamCorruptedException;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.Set;
@@ -112,24 +114,34 @@ final class InstaboxWindows {
         try {
             session.execCommand(uploadCommand(directory, jar));
             session.pipeStderr(OutputStream.nullOutputStream());
-            // A gateway may not forward SSH EOF. Keep the channel open until the receiver verifies the file.
-            var input = session.getStdin();
-            input.write(jar);
-            input.flush();
+            var receipt = session.getStdout();
+            // A gateway can withhold stdin EOF or wait for it before reporting the exit status.
+            try (var input = session.getStdin()) {
+                input.write(jar);
+                input.flush();
+                verifyDigest(receipt, jar);
+            }
             session.waitForCondition(ChannelCondition.EXIT_STATUS | ChannelCondition.CLOSED, 90_000);
-            verifyUpload(session.getExitStatus(), session.getStdout(), jar);
+            Integer status = session.getExitStatus();
+            session.close(); // Finish stdout without waiting for a separate remote EOF.
+            verifyExit(status, receipt);
         } finally {
             deadline.cancel(false);
             session.close();
         }
     }
 
-    static void verifyUpload(Integer status, InputStream receipt, byte[] jar) throws IOException {
-        if (!Integer.valueOf(0).equals(status)) throw new IOException("Windows agent upload did not complete");
+    static void verifyDigest(InputStream receipt, byte[] jar) throws IOException {
         String digest = InstaboxClient.digest(jar);
-        if (!digest.equals(new String(receipt.readNBytes(digest.length() + 1), StandardCharsets.US_ASCII))) {
-            throw new IOException("Windows agent upload was not verified");
+        if (!digest.equals(new String(receipt.readNBytes(digest.length()), StandardCharsets.US_ASCII))) {
+            throw new StreamCorruptedException("Windows agent digest missing or incorrect");
         }
+    }
+
+    static void verifyExit(Integer status, InputStream receipt) throws IOException {
+        if (status == null) throw new EOFException("Windows agent upload returned no exit status");
+        if (status != 0) throw new IOException("Windows agent upload failed");
+        if (receipt.read() != -1) throw new StreamCorruptedException("Unexpected Windows agent output");
     }
 
     private static String marker(String name) {

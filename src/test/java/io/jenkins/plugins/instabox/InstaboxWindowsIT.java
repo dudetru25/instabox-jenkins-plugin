@@ -87,7 +87,9 @@ public class InstaboxWindowsIT {
             input.write(jar);
             input.flush();
             assertTrue("Upload must finish without SSH EOF", transfer.waitFor(25, TimeUnit.SECONDS));
-            InstaboxWindows.verifyUpload(transfer.exitValue(), transfer.getInputStream(), jar);
+            var receipt = transfer.getInputStream();
+            InstaboxWindows.verifyDigest(receipt, jar);
+            InstaboxWindows.verifyExit(transfer.exitValue(), receipt);
         } finally {
             transfer.destroyForcibly();
         }
