@@ -77,8 +77,20 @@ public class InstaboxWindowsIT {
         assertEquals(0, run(InstaboxWindows.prepare(directory, temp, java), empty));
         assertNotEquals(0, run(InstaboxWindows.prepare(directory, temp, directory + "\\missing\\java.exe"), empty));
         byte[] jar = new Slave.JnlpJar("agent.jar").readFully();
+        assertNotEquals(0, run(InstaboxWindows.uploadCommand(directory, jar), empty));
         assertNotEquals(0, run(InstaboxWindows.uploadCommand(directory, jar), new byte[jar.length]));
-        assertEquals(0, run(InstaboxWindows.uploadCommand(directory, jar), jar));
+        var transfer = new ProcessBuilder(bash, "-c", InstaboxWindows.uploadCommand(directory, jar))
+                .redirectError(ProcessBuilder.Redirect.DISCARD)
+                .start();
+        try {
+            var input = transfer.getOutputStream();
+            input.write(jar);
+            input.flush();
+            assertTrue("Upload must finish without SSH EOF", transfer.waitFor(25, TimeUnit.SECONDS));
+            InstaboxWindows.verifyUpload(transfer.exitValue(), transfer.getInputStream(), jar);
+        } finally {
+            transfer.destroyForcibly();
+        }
         assertArrayEquals(jar, Files.readAllBytes(root.resolve("agent.jar")));
         String name = "instabox-" + UUID.randomUUID();
         var profile = new InstaboxProfile(

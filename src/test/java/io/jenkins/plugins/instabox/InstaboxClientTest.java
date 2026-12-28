@@ -2,6 +2,7 @@ package io.jenkins.plugins.instabox;
 
 import static org.junit.Assert.*;
 
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.net.Authenticator;
 import java.net.CookieHandler;
@@ -421,6 +422,21 @@ public class InstaboxClientTest {
             RecordingClient rejected = new RecordingClient();
             rejected.reply(201, wrong);
             assertThrows(IOException.class, () -> client(rejected).upload(ID, "/data/agent.jar", content));
+        }
+    }
+
+    @Test
+    public void windowsUploadRequiresSuccessfulExitAndExactRemoteDigest() throws IOException {
+        byte[] jar = {0, 13, 10, 26, -1};
+        String digest = InstaboxClient.digest(jar);
+        byte[] receipt = digest.getBytes(StandardCharsets.US_ASCII);
+        InstaboxWindows.verifyUpload(0, new ByteArrayInputStream(receipt), jar);
+        assertThrows(
+                IOException.class, () -> InstaboxWindows.verifyUpload(null, new ByteArrayInputStream(receipt), jar));
+        assertThrows(IOException.class, () -> InstaboxWindows.verifyUpload(1, new ByteArrayInputStream(receipt), jar));
+        for (String invalid : List.of("", digest.substring(1), "0".repeat(64), digest + "0")) {
+            var stream = new ByteArrayInputStream(invalid.getBytes(StandardCharsets.US_ASCII));
+            assertThrows(IOException.class, () -> InstaboxWindows.verifyUpload(0, stream, jar));
         }
     }
 
