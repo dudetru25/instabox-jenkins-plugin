@@ -49,6 +49,7 @@ public final class InstaboxAgent extends AbstractCloudSlave {
     private volatile boolean taskCompleted;
     private volatile boolean creationRequested;
     private volatile boolean retiring;
+    private transient volatile boolean launchCanceled;
     private volatile boolean used;
     private volatile boolean prepared;
     private volatile long connectedAt;
@@ -134,6 +135,10 @@ public final class InstaboxAgent extends AbstractCloudSlave {
 
     public boolean isRetiring() {
         return retiring;
+    }
+
+    boolean launchCanceled() {
+        return launchCanceled;
     }
 
     public boolean isUsed() {
@@ -323,7 +328,8 @@ public final class InstaboxAgent extends AbstractCloudSlave {
     }
 
     synchronized void markConnected() throws IOException {
-        if (retiring || used) return;
+        if (retiring) throw new IOException("Agent is retiring");
+        if (used) return;
         if (connectedAt == 0) connectedAt = System.currentTimeMillis();
         diagnostic = null;
         checkpoint();
@@ -423,6 +429,8 @@ public final class InstaboxAgent extends AbstractCloudSlave {
     synchronized void requestRetirement() throws IOException {
         // Do not race a completed retirement's removeNode with another config.xml write.
         if (cleanup != null || Jenkins.get().getNode(getNodeName()) != this) return;
+        // Remember the first retirement. A canceled launch can return after its provisioning deadline.
+        if (!retiring) launchCanceled = System.currentTimeMillis() < provisioningDeadline();
         retiring = true;
         var computer = toComputer();
         if (computer instanceof hudson.slaves.SlaveComputer slave) slave.setAcceptingTasks(false);

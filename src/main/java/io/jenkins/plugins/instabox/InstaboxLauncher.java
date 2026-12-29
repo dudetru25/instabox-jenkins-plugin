@@ -64,6 +64,7 @@ public final class InstaboxLauncher extends ComputerLauncher {
                 }
                 agent.markPrepared();
             }
+            if (agent.isRetiring()) throw new IOException("Agent is retiring");
             stage = "SSH token";
             token = client.sshToken(machine.id());
             String expected = token.hostKeyFingerprint();
@@ -101,7 +102,7 @@ public final class InstaboxLauncher extends ComputerLauncher {
                 return;
             }
             var cloud = jenkins.model.Jenkins.get().getCloud(agent.getCloudName());
-            if (cloud instanceof InstaboxCloud instabox) {
+            if (!agent.launchCanceled() && cloud instanceof InstaboxCloud instabox) {
                 if (error instanceof InstaboxClient.PreparationFailedException) {
                     instabox.recordConfigurationFailure(agent, stage);
                 } else {

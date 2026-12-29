@@ -497,6 +497,8 @@ public class InstaboxLifecycleTest {
         var restored = (InstaboxAgent) jenkins.jenkins.getNode(node.getNodeName());
         assertTrue(restored.isRetiring());
         assertEquals(id, restored.getMachineId());
+        // A late SSH connection must fail before its channel can bring the retiring agent online.
+        assertThrows(IOException.class, restored::markConnected);
         assertEquals(
                 List.of("POST", "GET"),
                 transport.requests.stream()
