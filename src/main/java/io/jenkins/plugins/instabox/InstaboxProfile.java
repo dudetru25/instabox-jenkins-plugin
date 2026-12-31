@@ -73,9 +73,10 @@ public final class InstaboxProfile implements Describable<InstaboxProfile> {
         }
         this.initializationCommand = required(initializationCommand, "initialization command");
         this.maxAgents = range(maxAgents, 0, MAX_AGENTS, "profile agent limit");
-        this.maxRunMinutes = range(maxRunMinutes, 5, 120, "runtime limit");
-        this.provisioningTimeoutMinutes = range(provisioningTimeoutMinutes, 1, 60, "provisioning timeout");
-        this.bootstrapTimeoutSeconds = range(bootstrapTimeoutSeconds, 1, 600, "bootstrap timeout");
+        this.maxRunMinutes = validateRuntime(maxRunMinutes);
+        this.provisioningTimeoutMinutes =
+                range(provisioningTimeoutMinutes, 1, MAX_PROVISIONING_MINUTES, "provisioning timeout");
+        this.bootstrapTimeoutSeconds = range(bootstrapTimeoutSeconds, 1, MAX_COMMAND_SECONDS, "bootstrap timeout");
     }
 
     public String getName() {
@@ -136,7 +137,7 @@ public final class InstaboxProfile implements Describable<InstaboxProfile> {
 
     @DataBoundSetter
     public void setResizeDiskGiB(int value) {
-        resizeDiskGiB = value == 0 ? 0 : range(value, 21, 1024, "resized disk");
+        resizeDiskGiB = value == 0 ? 0 : range(value, INCLUDED_DISK_GIB + 1, MAX_DISK_GIB, "resized disk");
     }
 
     Set<String> labelAtoms() {

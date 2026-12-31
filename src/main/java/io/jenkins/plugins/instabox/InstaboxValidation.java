@@ -6,6 +6,10 @@ import java.util.Arrays;
 /** Shared API and launch validation, independent of Jenkins configuration binding. */
 final class InstaboxValidation {
     static final int MAX_AGENTS = 50;
+    static final int INCLUDED_DISK_GIB = 20;
+    static final int MAX_DISK_GIB = 1024;
+    static final int MAX_COMMAND_SECONDS = 600;
+    static final int MAX_PROVISIONING_MINUTES = 60;
 
     private InstaboxValidation() {}
 
@@ -29,8 +33,17 @@ final class InstaboxValidation {
 
     static void validateSize(int vcpus, int memoryMiB) {
         if (vcpus == 0 && memoryMiB == 0) return;
+        validateExplicitSize(vcpus, memoryMiB);
+    }
+
+    /** Snapshot requests must specify both values even when a template could use defaults. */
+    static void validateExplicitSize(int vcpus, int memoryMiB) {
         range(vcpus, 1, 32, "CPU count");
         range(memoryMiB, 1024, 65536, "memory");
+    }
+
+    static int validateRuntime(int minutes) {
+        return range(minutes, 5, 120, "runtime limit");
     }
 
     static String validatePath(String value) {

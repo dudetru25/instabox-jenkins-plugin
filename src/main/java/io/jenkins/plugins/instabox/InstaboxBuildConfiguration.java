@@ -160,7 +160,8 @@ public final class InstaboxBuildConfiguration extends InvisibleAction implements
     }
 
     public String getExpectedNodeName() {
-        return "instabox-" + UUID.nameUUIDFromBytes((cloudName + ":" + requestId()).getBytes(StandardCharsets.UTF_8));
+        return InstaboxMachineName.PREFIX
+                + UUID.nameUUIDFromBytes((cloudName + ":" + requestId()).getBytes(StandardCharsets.UTF_8));
     }
 
     @Override

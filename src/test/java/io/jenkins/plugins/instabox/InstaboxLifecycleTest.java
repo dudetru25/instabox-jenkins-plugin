@@ -56,7 +56,7 @@ public class InstaboxLifecycleTest {
     private WorkflowRun waitingBuild(InstaboxCloud cloud, Map<String, ?> configuration) throws Exception {
         var job = jenkins.createProject(WorkflowJob.class, "fixture-admission");
         String workflow = """
-                {"repository":"example/site","branch":"devin/issue-45","pullRequest":123,"sourceSha":"%s"}
+                {"repository":"example/site","branch":"fix/issue-45","pullRequest":123,"sourceSha":"%s"}
                 """.formatted(SOURCE);
         job.addProperty(new ParametersDefinitionProperty(
                 new StringParameterDefinition("SOURCE_SHA", SOURCE),
@@ -429,7 +429,7 @@ public class InstaboxLifecycleTest {
         var body = net.sf.json.JSONObject.fromObject(InstaboxClientTest.readBody(transport.requests.getFirst()));
         assertEquals(configuration.get("snapshotId"), body.getString("snapshotId"));
         assertEquals(admission.getExpectedNodeName(), name);
-        assertTrue(body.getString("name").matches("instabox-site-devin-issue-45-pr123-issue45-[a-f0-9]{16}"));
+        assertTrue(body.getString("name").matches("instabox-site-fix-issue-45-pr123-issue45-[a-f0-9]{16}"));
         assertEquals(restored.getMachineName(), body.getString("name"));
         assertEquals(
                 name,
@@ -645,12 +645,12 @@ public class InstaboxLifecycleTest {
                 List.of(
                         profile("build", "cloud instabox linux android-build small", 1),
                         profile("device", "cloud instabox android-device medium", 0)));
-        assertFalse(cloud.canProvision(cloudState("android-build && homelab")));
+        assertFalse(cloud.canProvision(cloudState("android-build && local")));
         assertFalse(cloud.canProvision(cloudState("ios-build && cloud")));
-        var builds = List.copyOf(cloud.provision(cloudState("android-build && (cloud || homelab)"), 3));
+        var builds = List.copyOf(cloud.provision(cloudState("android-build && (cloud || local)"), 3));
         assertEquals(1, builds.size());
         var build = (InstaboxAgent) builds.getFirst().future.get();
-        assertTrue(Label.get("android-build && cloud && !homelab").matches(build.getAssignedLabels()));
+        assertTrue(Label.get("android-build && cloud && !local").matches(build.getAssignedLabels()));
         assertEquals("build", build.getProfileName());
         // The first matching profile is full. A broad expression must not spill into the device profile.
         assertTrue(cloud.provision(cloudState("cloud"), 1).isEmpty());

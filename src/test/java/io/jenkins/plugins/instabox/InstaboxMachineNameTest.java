@@ -20,7 +20,7 @@ public class InstaboxMachineNameTest {
         assertEquals(
                 "instabox-demo-repo-issue-45-pr123-issue45-abcdef1234567890",
                 InstaboxMachineName.forBuild(NODE, workflow.toString(), SOURCE));
-        workflow.put("branch", "devin/issue-45-" + "long/".repeat(40));
+        workflow.put("branch", "fix/issue-45-" + "long/".repeat(40));
         String bounded = InstaboxMachineName.forBuild(NODE, workflow.toString(), SOURCE);
         assertTrue(bounded.matches("[a-z0-9-]{1,63}"));
         assertTrue(bounded.endsWith("-pr123-issue45-abcdef1234567890"));

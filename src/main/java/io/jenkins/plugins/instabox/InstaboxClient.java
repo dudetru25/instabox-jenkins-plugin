@@ -125,8 +125,9 @@ public final class InstaboxClient {
 
     /** Applies the shared lifetime and secret-isolation policy to new creation requests. */
     private static String finishCreateRequest(JSONObject body, int maxRunMinutes, int provisioningSeconds) {
-        InstaboxValidation.range(maxRunMinutes, 5, 120, "runtime limit");
-        InstaboxValidation.range(provisioningSeconds, 1, 3600, "provisioning timeout");
+        InstaboxValidation.validateRuntime(maxRunMinutes);
+        InstaboxValidation.range(
+                provisioningSeconds, 1, InstaboxValidation.MAX_PROVISIONING_MINUTES * 60, "provisioning timeout");
         // Jenkins bounds execution; expiry also covers controller loss. Provider pause settings remain plan defaults.
         body.put("deleteAfterSeconds", maxRunMinutes * 60 + provisioningSeconds + 900);
         body.put("vault", false);
@@ -213,7 +214,7 @@ public final class InstaboxClient {
     /** Grows /data on a running machine. Creation accepts only the template disk size. */
     public void resizeDisk(String id, int sizeGiB) throws IOException, InterruptedException {
         requireId(id, "m_");
-        if (sizeGiB < 1 || sizeGiB > 1024) throw new IllegalArgumentException("Invalid InstaBox disk size");
+        InstaboxValidation.range(sizeGiB, 1, InstaboxValidation.MAX_DISK_GIB, "InstaBox disk size");
         int current = diskSize(id);
         if (current == sizeGiB) return;
         if (current > sizeGiB) throw new IOException("Requested disk size would shrink the owned machine");
@@ -379,7 +380,10 @@ public final class InstaboxClient {
     String execute(String machineId, String command, int timeoutSeconds, String stdin)
             throws IOException, InterruptedException {
         requireId(machineId, "m_");
-        if (command == null || command.isBlank() || timeoutSeconds < 1 || timeoutSeconds > 600) {
+        if (command == null
+                || command.isBlank()
+                || timeoutSeconds < 1
+                || timeoutSeconds > InstaboxValidation.MAX_COMMAND_SECONDS) {
             throw new IllegalArgumentException("Invalid agent preparation command");
         }
         JSONObject body = new JSONObject();
@@ -516,7 +520,7 @@ public final class InstaboxClient {
         String id = string(object, "id");
         requireResponseId(id, "m_");
         String name = string(object, "name");
-        if (!name.matches("[a-z0-9][a-z0-9-]{0,62}")) throw invalid();
+        if (!InstaboxMachineName.isValid(name)) throw invalid();
         String state = string(object, "state");
         if (!STATES.contains(state) || !(object.get("runtime") instanceof JSONObject runtime)) throw invalid();
         boolean ready = bool(runtime, "ready");
@@ -541,8 +545,7 @@ public final class InstaboxClient {
     }
 
     private static void requireName(String name) {
-        if (name == null || !name.matches("[a-z0-9][a-z0-9-]{0,62}"))
-            throw new IllegalArgumentException("Invalid machine name");
+        if (!InstaboxMachineName.isValid(name)) throw new IllegalArgumentException("Invalid machine name");
     }
 
     private static void requireId(String id, String prefix) {
