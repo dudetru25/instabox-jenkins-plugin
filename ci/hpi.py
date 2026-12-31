@@ -40,6 +40,10 @@ def validate_hpi(data, sha):
         main = manifest.replace("\r\n", "\n").replace("\r", "\n").split("\n\n", 1)[0].replace("\n ", "")
         flags = re.MULTILINE | re.IGNORECASE
         require(re.findall(r"^Short-Name: (.*)$", main, flags) == ["instabox"], "unexpected_hpi")
+        urls = re.findall(r"^Url: (.+)$", main, flags)
+        require(len(urls) == 1 and re.findall(r"^Plugin-ScmUrl: (.+)$", main, flags) == urls, "hpi_scm_mismatch")
+        versions = re.findall(r"^Plugin-Version: (.+)$", main, flags)
+        require(len(versions) == 1 and "private-" not in versions[0].lower(), "private_hpi_version")
         require(re.findall(r"^Implementation-Build: (.*)$", main, flags) == [sha], "hpi_source_mismatch")
 
 

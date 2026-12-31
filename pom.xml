@@ -13,7 +13,21 @@
   <packaging>hpi</packaging>
   <name>InstaBox</name>
   <url>https://github.com/dudetru25/instabox-jenkins-plugin</url>
+  <licenses>
+    <license>
+      <name>MIT License</name>
+      <url>https://opensource.org/license/mit</url>
+      <distribution>repo</distribution>
+    </license>
+  </licenses>
+  <scm>
+    <connection>scm:git:${project.url}.git</connection>
+    <developerConnection>scm:git:git@github.com:dudetru25/instabox-jenkins-plugin.git</developerConnection>
+    <tag>HEAD</tag>
+    <url>${project.url}</url>
+  </scm>
   <properties>
+    <plugin.version.description>local</plugin.version.description>
     <spotless.check.skip>false</spotless.check.skip>
     <jenkins.version>2.580.2</jenkins.version>
     <maven.compiler.release>21</maven.compiler.release>
@@ -129,6 +143,9 @@
           <name>sourceRevision</name>
         </property>
       </activation>
+      <properties>
+        <plugin.version.description>${sourceRevision}</plugin.version.description>
+      </properties>
       <build>
         <plugins>
           <plugin>
