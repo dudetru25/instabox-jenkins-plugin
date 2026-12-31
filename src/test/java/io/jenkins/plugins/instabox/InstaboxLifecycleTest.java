@@ -727,13 +727,19 @@ public class InstaboxLifecycleTest {
 
     @Test
     public void rejectionAfterUncertainCreationRetainsOwnership() throws Exception {
-        var node = offlineNode("instabox-fixture-uncertain-auth");
+        var cloud = cloud(2);
+        jenkins.jenkins.clouds.add(cloud);
+        var node = new InstaboxAgent(
+                "instabox-fixture-uncertain-auth", cloud, cloud.getProfiles().getFirst());
+        registerOffline(node);
         var transport = new InstaboxClientTest.RecordingClient();
         var api = new InstaboxClient("https://provider.invalid", "fixture-credential", transport);
         transport.reply(503, "unknown outcome");
         assertThrows(IOException.class, () -> node.ensureMachine(api));
         transport.reply(401, "key revoked after original request");
         assertThrows(IOException.class, () -> node.ensureMachine(api));
+        assertTrue(cloud.getProvisioningProblem().contains("HTTP 401"));
+        assertTrue(cloud.provision(cloudState("fixture-linux"), 1).isEmpty());
         assertThrows(IOException.class, node::terminate);
         assertSame(node, jenkins.jenkins.getNode(node.getNodeName()));
     }

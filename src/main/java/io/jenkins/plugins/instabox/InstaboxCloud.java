@@ -217,10 +217,6 @@ public final class InstaboxCloud extends Cloud {
         if (pending != null) pending.remove(nodeName);
     }
 
-    synchronized void recordFailure(String profile, InstaboxClient.ApiException error) {
-        recordLaunchFailure(profile, "HTTP " + error.statusCode());
-    }
-
     synchronized void recordLaunchFailure(String profile, String reason) {
         if (failures == null) failures = new HashMap<>();
         Failure previous = failures.get(profile);
