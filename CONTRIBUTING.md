@@ -34,6 +34,8 @@ test reports on failure. Only a verified package and checksum are archived.
 Source selection, discovery, duplicate admission and final status reporting
 belong to the controller. [ci/jenkins.json](ci/jenkins.json) carries the check
 command, local-first Linux profile, repository policy and artifact paths.
+Before enabling PR builds, verify that the controller rejects fork requests
+before checkout and runs only the approved revision.
 Keep release credentials off this job and all pull request workers.
 
 After a successful local build, run `mvn -Dtest=InstaboxPackageIT test`.
@@ -42,7 +44,7 @@ prerelease Pipeline with and without manual approval. Local fixtures replace
 SCM and the publisher. The test makes no release.
 
 Keep commits focused. Include regression coverage with each change.
-Before public release, select a license and review the complete Git history and release artifacts.
+Before public release, review the complete Git history and release artifacts.
 
 ## Prereleases
 
