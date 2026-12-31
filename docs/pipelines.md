@@ -39,10 +39,15 @@ the exact job, build number and source revision. The shared Pipeline calls
 `instaboxAllocate()` without arguments or extra script approvals.
 
 ```groovy
-node(instaboxAllocate()) {
-    echo "Allocated ${env.NODE_NAME}"
+timeout(time: 15, unit: 'MINUTES') {
+    node(instaboxAllocate()) {
+        echo "Allocated ${env.NODE_NAME}"
+    }
 }
 ```
+
+Set the timeout to cover queue time and execution. If the reserved agent
+fails to connect, the build stops when the timeout expires.
 
 The step waits for capacity without holding an executor. A full cloud creates
 no node or provider request. A retry or controller restart uses the same

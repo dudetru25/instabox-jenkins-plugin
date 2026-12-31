@@ -60,7 +60,7 @@ Keep the resized disk at `0`. A Windows disk grows only while its machine is sto
 
 | Setting | Example | Allowed values |
 | --- | --- | --- |
-| Resized disk (GiB) | `0` | `0` keeps the included disk. Set 21–1024 to grow it before initialization. |
+| Resized disk (GiB) | `0` | `0` keeps the included disk. On Linux, set 21–1024 to grow it before initialization. |
 | Profile agent limit | `0` | `0` shares the cloud limit. Set 1–50 to cap this profile. |
 | Runtime (minutes) | `30` | 5–120 from the first connection. |
 | Provisioning timeout (minutes) | `10` | 1–60 from node creation. |

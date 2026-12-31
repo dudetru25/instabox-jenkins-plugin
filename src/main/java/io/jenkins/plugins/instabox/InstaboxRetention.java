@@ -36,7 +36,7 @@ public final class InstaboxRetention extends RetentionStrategy<SlaveComputer> im
                 && computer.isOnline()
                 && agent.idleExpired(computer.getIdleStartMilliseconds(), now)) {
             failed(computer, agent, "Agent idle timeout");
-        } else if (computer.isOffline()) {
+        } else if (computer.getChannel() == null) {
             if (agent.isUsed()) failed(computer, agent, "Agent connection lost");
             else if (now >= agent.provisioningDeadline()) failed(computer, agent, "Agent provisioning timeout");
             else if (!computer.isConnecting() && agent.canRetryLaunch()) computer.connect(false);

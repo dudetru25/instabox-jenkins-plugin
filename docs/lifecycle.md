@@ -49,7 +49,11 @@ and `DELETED`. A stopped machine or a missing lookup alone is insufficient.
 - **Controller restarts.** Jenkins can retry an uncertain create with the saved
   request and idempotency key. It cannot resume work on a used agent.
   Keep the job name and folder stable so the saved report still matches the run.
-- **Cleanup stays pending.** Verify the machine and operation IDs with
-  InstaBox before removing any ownership record. Never delete by name alone.
-  Provider expiry limits the machine lifetime but cannot prove deletion.
-  Reconcile unresolved creates manually after the seven-day idempotency window.
+- **Cleanup stays pending.** Restore API access with the original system
+  credential ID and account. Leave the node in Jenkins so retention can retry.
+  If the create result is still unknown after the seven-day idempotency window,
+  ask InstaBox support to trace the original request by its idempotency key
+  (the Jenkins node name). Confirm the operation type, machine ID and deletion
+  with the provider. A matching name or elapsed lifetime cannot prove deletion.
+  The plugin has no force-release action. Keep the ownership record until
+  the provider confirms that no machine or pending create remains.

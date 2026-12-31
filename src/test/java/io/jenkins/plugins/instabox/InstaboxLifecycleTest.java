@@ -613,6 +613,18 @@ public class InstaboxLifecycleTest {
     }
 
     @Test
+    public void savedWindowsResizeRemainsReadableButCannotAllocate() {
+        var windows =
+                InstaboxCloudConfigurationTest.windowsProfile("windows-build", "C:\\Build Files\\Jenkins", 4, 8192);
+        var cloud = new InstaboxCloud("saved-cloud", "https://provider.invalid", "fixture", 1, List.of(windows));
+        var xml = Jenkins.XSTREAM2.toXML(cloud).replace("<resizeDiskGiB>0", "<resizeDiskGiB>100");
+        var saved = (InstaboxCloud) Jenkins.XSTREAM2.fromXML(xml);
+        assertEquals(100, saved.getProfiles().getFirst().getResizeDiskGiB());
+        assertFalse(saved.canProvision(cloudState("windows-build")));
+        assertThrows(IllegalArgumentException.class, () -> saved.profileForReservation("windows-build"));
+    }
+
+    @Test
     public void savedMacProfileRemainsReadableButCannotAllocate() {
         var xml = Jenkins.XSTREAM2.toXML(configuredCloud("saved-cloud"));
         var saved = (InstaboxCloud) Jenkins.XSTREAM2.fromXML(xml.replace("fixture-linux", "shared instabox-macos"));

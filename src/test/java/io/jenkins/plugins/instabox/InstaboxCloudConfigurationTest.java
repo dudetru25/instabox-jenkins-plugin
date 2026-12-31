@@ -105,6 +105,8 @@ public class InstaboxCloudConfigurationTest {
             assertEquals(directory, windows.getRemoteFs());
             assertEquals("C:\\Program Files\\Java\\bin\\java.exe", windows.getJavaExecutable());
             assertEquals("D:\\Build Temp", windows.getTempDirectory());
+            windows.setResizeDiskGiB(0);
+            assertThrows(IllegalArgumentException.class, () -> windows.setResizeDiskGiB(100));
         }
         for (String unsafe : List.of(
                 "C:\\",

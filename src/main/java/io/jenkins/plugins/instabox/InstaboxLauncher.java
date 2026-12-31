@@ -62,6 +62,9 @@ public final class InstaboxLauncher extends ComputerLauncher {
         boolean provisioning = true;
         String stage = "machine creation";
         try {
+            if (agent.isWindows() && agent.getResizeDiskGiB() > InstaboxValidation.INCLUDED_DISK_GIB) {
+                throw new IOException("Windows agents cannot resize a running disk");
+            }
             var machine = agent.ensureMachine(client);
             stage = "machine readiness";
             while (!machine.ready()) {
@@ -76,7 +79,7 @@ public final class InstaboxLauncher extends ComputerLauncher {
             provisioning = false;
             if (!agent.isPrepared()) {
                 listener.getLogger().println("Preparing owned InstaBox machine");
-                if (agent.getResizeDiskGiB() > 0) {
+                if (!agent.isWindows() && agent.getResizeDiskGiB() > 0) {
                     stage = "disk resize";
                     client.resizeDisk(machine.id(), agent.getResizeDiskGiB());
                 }

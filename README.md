@@ -52,4 +52,4 @@ are separate. A successful build can still have cleanup pending.
 If cleanup stays pending, [check the machine and operation IDs](docs/lifecycle.md#recover-from-a-failure)
 before removing any ownership record.
 
-This independent plugin has no open-source license yet.
+This independent plugin is available under the [MIT License](LICENSE).

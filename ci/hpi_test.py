@@ -26,13 +26,21 @@ class PackageTests(unittest.TestCase):
         self.report.parent.mkdir()
         self.report.write_text('<testsuite failures="0" errors="0"><testcase/></testsuite>')
 
-    def archive(self, sha, short_name="instabox"):
+    def archive(self, sha, short_name="instabox", scm=None, version="1-SNAPSHOT"):
         output = io.BytesIO()
         with zipfile.ZipFile(output, "w") as archive:
             archive.writestr("WEB-INF/lib/instabox.jar", b"fixture")
+            url = self.origin.removesuffix(".git")
             archive.writestr("META-INF/MANIFEST.MF", "Short-Name: " + short_name + "\n"
+                             + f"Url: {url}\nPlugin-ScmUrl: {scm or url}\nPlugin-Version: {version}\n"
                              + ("" if sha is None else "Implementation-Build: " + sha + "\n"))
         return output.getvalue()
+
+    def test_reject_parent_scm_and_private_build_identity(self):
+        with self.assertRaisesRegex(PackageError, "hpi_scm_mismatch"):
+            validate_hpi(self.archive(self.sha, scm="https://example.org/parent"), self.sha)
+        with self.assertRaisesRegex(PackageError, "private_hpi_version"):
+            validate_hpi(self.archive(self.sha, version="1-SNAPSHOT (private-12345678-builder)"), self.sha)
 
     def test_only_the_main_manifest_can_identify_the_approved_source(self):
         for build in (None, "2" * 40, self.sha[:12], self.sha + "\nImplementation-Build: " + "2" * 40,
