@@ -102,13 +102,12 @@ print("Release gate reached")
         var rejected =
                 release.scheduleBuild2(0, parameters(sha, failed.getNumber())).get(90, TimeUnit.SECONDS);
         jenkins.assertBuildStatus(Result.FAILURE, rejected);
+        var verifyBuild = new StringParameterValue("VERIFY_BUILD", Integer.toString(accepted.getNumber()));
         var automated = release.scheduleBuild2(
                         0,
                         new CauseAction(new Cause.RemoteCause("fixture", "replay")),
                         new ParametersAction(
-                                parameter,
-                                new StringParameterValue("VERIFY_BUILD", "1"),
-                                new hudson.model.BooleanParameterValue("PUBLISH", true)))
+                                parameter, verifyBuild, new hudson.model.BooleanParameterValue("PUBLISH", true)))
                 .get(90, TimeUnit.SECONDS);
         jenkins.assertBuildStatus(Result.FAILURE, automated);
         jenkins.assertLogContains("authorized manual build", automated);
@@ -123,9 +122,7 @@ print("Release gate reached")
                         0,
                         new CauseAction(new Cause.UserIdCause()),
                         new ParametersAction(
-                                parameter,
-                                new StringParameterValue("VERIFY_BUILD", "1"),
-                                new hudson.model.BooleanParameterValue("PUBLISH", true)))
+                                parameter, verifyBuild, new hudson.model.BooleanParameterValue("PUBLISH", true)))
                 .get(90, TimeUnit.SECONDS);
         jenkins.assertBuildStatusSuccess(manual);
         jenkins.assertLogContains("Release gate reached", manual);
