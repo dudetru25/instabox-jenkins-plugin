@@ -85,9 +85,9 @@ public final class InstaboxCloud extends Cloud {
     }
 
     private InstaboxProfile selectProfile(Label requested) {
-        // Keep older cloud configurations readable for cleanup. Never allocate a Mac profile.
+        // Keep older cloud configurations readable for cleanup. Skip unsupported profiles.
         return profiles.stream()
-                .filter(profile -> !profile.usesMacRunner() && profile.matches(requested))
+                .filter(profile -> profile.supportsNativeAgent() && profile.matches(requested))
                 .findFirst()
                 .orElse(null);
     }

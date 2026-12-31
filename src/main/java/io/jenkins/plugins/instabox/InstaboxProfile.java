@@ -137,21 +137,32 @@ public final class InstaboxProfile implements Describable<InstaboxProfile> {
 
     @DataBoundSetter
     public void setResizeDiskGiB(int value) {
-        resizeDiskGiB = value == 0 ? 0 : range(value, INCLUDED_DISK_GIB + 1, MAX_DISK_GIB, "resized disk");
+        if (value != 0 && InstaboxWindows.matches(template)) {
+            throw new IllegalArgumentException("Windows agents cannot resize a running disk");
+        }
+        resizeDiskGiB = validatedDiskGiB(value);
+    }
+
+    private static int validatedDiskGiB(int value) {
+        return value == 0 ? 0 : range(value, INCLUDED_DISK_GIB + 1, MAX_DISK_GIB, "resized disk");
     }
 
     Set<String> labelAtoms() {
         return Set.of(labels.split("\\s+"));
     }
 
-    boolean usesMacRunner() {
+    private boolean usesMacRunner() {
         return template.matches("(?:instabox-)?macos(?:-large)?(?:@.*)?")
                 || labelAtoms().stream().anyMatch(atom -> atom.matches("(?i)(?:instabox-)?macos(?:-large)?"));
     }
 
+    boolean supportsNativeAgent() {
+        return !usesMacRunner() && !(resizeDiskGiB != 0 && InstaboxWindows.matches(template));
+    }
+
     void requireNativeAgent() {
-        if (usesMacRunner()) {
-            throw new IllegalArgumentException("InstaBox macOS runners cannot be provisioned as Jenkins agents");
+        if (!supportsNativeAgent()) {
+            throw new IllegalArgumentException("Jenkins agents do not support macOS runners or Windows disk resizing");
         }
     }
 
@@ -174,7 +185,7 @@ public final class InstaboxProfile implements Describable<InstaboxProfile> {
                 maxRunMinutes,
                 provisioningTimeoutMinutes,
                 bootstrapTimeoutSeconds);
-        restored.setResizeDiskGiB(resizeDiskGiB);
+        restored.resizeDiskGiB = validatedDiskGiB(resizeDiskGiB);
         return restored;
     }
 
