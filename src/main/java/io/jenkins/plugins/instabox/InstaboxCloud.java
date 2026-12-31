@@ -107,7 +107,7 @@ public final class InstaboxCloud extends Cloud {
         int count = Math.min(excessWorkload, slots);
         List<NodeProvisioner.PlannedNode> result = new ArrayList<>();
         for (int index = 0; index < count; index++) {
-            String nodeName = "instabox-" + UUID.randomUUID();
+            String nodeName = InstaboxMachineName.PREFIX + UUID.randomUUID();
             try {
                 InstaboxAgent agent = new InstaboxAgent(nodeName, this, profile);
                 pending.put(nodeName, new Pending(profile.getName(), now));
@@ -171,7 +171,7 @@ public final class InstaboxCloud extends Cloud {
         }
         if (machine.getVcpus() > profile.getVcpus()
                 || machine.getMemoryMiB() > profile.getMemoryMiB()
-                || machine.getDiskGiB() > Math.max(20, profile.getResizeDiskGiB())) {
+                || machine.getDiskGiB() > Math.max(InstaboxValidation.INCLUDED_DISK_GIB, profile.getResizeDiskGiB())) {
             throw new IllegalArgumentException(
                     "Machine configuration exceeds the profile CPU, memory or storage ceiling");
         }
@@ -215,10 +215,6 @@ public final class InstaboxCloud extends Cloud {
     /** A short build can finish before another capacity check sees that its planned node was registered. */
     synchronized void releasePending(String nodeName) {
         if (pending != null) pending.remove(nodeName);
-    }
-
-    synchronized void recordFailure(String profile, InstaboxClient.ApiException error) {
-        recordLaunchFailure(profile, "HTTP " + error.statusCode());
     }
 
     synchronized void recordLaunchFailure(String profile, String reason) {

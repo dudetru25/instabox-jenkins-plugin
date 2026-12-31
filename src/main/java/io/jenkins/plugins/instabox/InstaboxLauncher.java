@@ -27,8 +27,38 @@ public final class InstaboxLauncher extends ComputerLauncher {
             agent.problem("Provider credential unavailable");
             throw unavailable;
         }
-        InstaboxClient.SshToken token = null;
-        boolean connected = false;
+        try (var attempt = new LaunchAttempt(client, agent)) {
+            launch(computer, listener, attempt);
+        }
+    }
+
+    /** Resource cleanup preserves the launch failure if token revocation also fails. */
+    private final class LaunchAttempt implements AutoCloseable {
+        private final InstaboxClient client;
+        private final InstaboxAgent agent;
+        private InstaboxClient.SshToken token;
+        private boolean connected;
+
+        LaunchAttempt(InstaboxClient client, InstaboxAgent agent) {
+            this.client = client;
+            this.agent = agent;
+        }
+
+        @Override
+        public void close() throws IOException, InterruptedException {
+            if (connected) return;
+            if (connection != null) {
+                connection.close();
+                connection = null;
+            }
+            if (token != null) client.revokeToken(agent.getMachineId(), token.tokenId());
+        }
+    }
+
+    private void launch(SlaveComputer computer, TaskListener listener, LaunchAttempt attempt)
+            throws IOException, InterruptedException {
+        var client = attempt.client;
+        var agent = attempt.agent;
         boolean provisioning = true;
         String stage = "machine creation";
         try {
@@ -37,11 +67,12 @@ public final class InstaboxLauncher extends ComputerLauncher {
             while (!machine.ready()) {
                 if (System.currentTimeMillis() >= agent.provisioningDeadline())
                     throw new IOException("Machine readiness deadline expired");
-                if (agent.isRetiring()) throw new IOException("Agent is retiring");
+                agent.checkNotRetiring();
                 TimeUnit.SECONDS.sleep(2);
                 machine = client.get(machine.id()).orElseThrow(() -> new IOException("Owned machine disappeared"));
                 if (!agent.getMachineName().equals(machine.name())) throw new IOException("Machine ownership mismatch");
             }
+            agent.checkNotRetiring();
             provisioning = false;
             if (!agent.isPrepared()) {
                 listener.getLogger().println("Preparing owned InstaBox machine");
@@ -49,14 +80,17 @@ public final class InstaboxLauncher extends ComputerLauncher {
                     stage = "disk resize";
                     client.resizeDisk(machine.id(), agent.getResizeDiskGiB());
                 }
+                agent.checkNotRetiring();
                 stage = "initialization command";
                 String command = agent.initializationCommand();
                 if (agent.isWindows()) command = InstaboxWindows.initialize(command);
                 client.execute(machine.id(), command, agent.bootstrapTimeoutSeconds());
+                agent.checkNotRetiring();
                 stage = "agent directory";
                 client.execute(machine.id(), prepareCommand(agent), 30);
                 stage = "agent upload";
                 byte[] jar = new Slave.JnlpJar("agent.jar").readFully();
+                agent.checkNotRetiring();
                 if (agent.isWindows()) {
                     InstaboxWindows.upload(client, machine.id(), agent.agentDirectory(), jar);
                 } else {
@@ -64,9 +98,11 @@ public final class InstaboxLauncher extends ComputerLauncher {
                 }
                 agent.markPrepared();
             }
-            if (agent.isRetiring()) throw new IOException("Agent is retiring");
+            agent.checkNotRetiring();
             stage = "SSH token";
-            token = client.sshToken(machine.id());
+            var token = client.sshToken(machine.id());
+            attempt.token = token;
+            agent.checkNotRetiring();
             String expected = token.hostKeyFingerprint();
             stage = "SSH connection";
             connection = new Connection(token.host(), token.port());
@@ -75,6 +111,7 @@ public final class InstaboxLauncher extends ComputerLauncher {
                 throw new IOException("SSH gateway rejected authentication");
             stage = "agent channel";
             Session session = connection.openSession();
+            agent.checkNotRetiring();
             session.execCommand(launchCommand(agent));
             session.pipeStderr(new java.io.FilterOutputStream(listener.getLogger()) {
                 @Override
@@ -87,7 +124,7 @@ public final class InstaboxLauncher extends ComputerLauncher {
             computer.setChannel(session.getStdout(), session.getStdin(), listener.getLogger(), null);
             var cloud = jenkins.model.Jenkins.get().getCloud(agent.getCloudName());
             if (cloud instanceof InstaboxCloud instabox) instabox.clearFailure(agent.getProfileName());
-            connected = true;
+            attempt.connected = true;
             listener.getLogger().println("InstaBox agent connected");
         } catch (IOException error) {
             // Transport errors can contain authentication data. Keep them off the build log.
@@ -115,14 +152,6 @@ public final class InstaboxLauncher extends ComputerLauncher {
             agent.problem("Launch interrupted during " + stage);
             agent.requestRetirement();
             throw interrupted;
-        } finally {
-            if (!connected && connection != null) {
-                connection.close();
-                connection = null;
-            }
-            if (!connected && token != null && agent.getMachineId() != null) {
-                client.revokeToken(agent.getMachineId(), token.tokenId());
-            }
         }
     }
 

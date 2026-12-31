@@ -6,11 +6,15 @@ import net.sf.json.JSONException;
 import net.sf.json.JSONObject;
 
 final class InstaboxMachineName {
-    private static final String PREFIX = "instabox-";
+    static final String PREFIX = "instabox-";
     private static final int MAX_LENGTH = 63;
     private static final Pattern ISSUE = Pattern.compile("(?:^|/)issue-([1-9][0-9]{0,9})(?:[-/]|$)");
 
     private InstaboxMachineName() {}
+
+    static boolean isValid(String name) {
+        return name != null && name.length() <= MAX_LENGTH && name.matches("[a-z0-9][a-z0-9-]*");
+    }
 
     static String forBuild(String nodeName, String admittedWorkflow, String sourceSha) {
         if (admittedWorkflow == null || sourceSha == null) return nodeName;

@@ -137,6 +137,11 @@ public final class InstaboxAgent extends AbstractCloudSlave {
         return retiring;
     }
 
+    /** A provider reply can arrive after Jenkins has started retirement. */
+    void checkNotRetiring() throws IOException {
+        if (retiring) throw new IOException("Agent is retiring");
+    }
+
     boolean launchCanceled() {
         return launchCanceled;
     }
@@ -225,7 +230,7 @@ public final class InstaboxAgent extends AbstractCloudSlave {
         ReentrantLock lock = providerLock();
         lock.lockInterruptibly();
         try {
-            if (retiring) throw new IOException("Agent is retiring");
+            checkNotRetiring();
             Node registered = registeredNode();
             if (connectedAt == 0 && System.currentTimeMillis() >= provisioningDeadline()) {
                 throw new IOException("Provisioning deadline expired");
@@ -234,7 +239,7 @@ public final class InstaboxAgent extends AbstractCloudSlave {
                 finishCreation(client);
                 var machine = client.get(machineId).orElseThrow(() -> new IOException("Owned machine is absent"));
                 if (!getMachineName().equals(machine.name())) throw new IOException("Machine ownership mismatch");
-                if (retiring) throw new IOException("Agent is retiring");
+                checkNotRetiring();
                 return machine;
             }
             if (used) throw new IOException("Used agent has no owned machine");
@@ -252,14 +257,17 @@ public final class InstaboxAgent extends AbstractCloudSlave {
                     creationRequested = false;
                     registeredNode().save();
                 }
-                if (rejected) {
+                // A rejected replay can defer launch before the launcher reports the failure.
+                if (rejected && !launchCanceled) {
                     var cloud = Jenkins.get().getCloud(cloudName);
-                    if (cloud instanceof InstaboxCloud instabox) instabox.recordFailure(profileName, error);
+                    if (cloud instanceof InstaboxCloud instabox) {
+                        instabox.recordLaunchFailure(profileName, "HTTP " + error.statusCode());
+                    }
                 }
                 throw error;
             }
             finishCreation(client);
-            if (retiring) throw new IOException("Agent is retiring");
+            checkNotRetiring();
             return machine;
         } finally {
             lock.unlock();
@@ -323,12 +331,13 @@ public final class InstaboxAgent extends AbstractCloudSlave {
     }
 
     synchronized void markPrepared() throws IOException {
+        checkNotRetiring();
         prepared = true;
         registeredNode().save();
     }
 
     synchronized void markConnected() throws IOException {
-        if (retiring) throw new IOException("Agent is retiring");
+        checkNotRetiring();
         if (used) return;
         if (connectedAt == 0) connectedAt = System.currentTimeMillis();
         diagnostic = null;

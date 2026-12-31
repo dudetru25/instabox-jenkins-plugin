@@ -26,8 +26,8 @@ Each `node` block gets a separate workspace. Use `stash` and `unstash` to transf
 files. Publish test reports and archive outputs inside the block. Use `finally`
 to preserve diagnostics if a step fails.
 
-- To allow local or InstaBox agents, use `linux-build && (homelab || instabox)`.
-- For macOS or iOS, use the separate CI action. This plugin cannot acquire Mac leases.
+- If your local agents have the `local` label, use `linux-build && (local || instabox)` to allow either pool.
+- For macOS or iOS, use InstaBox Mac runners through GitHub Actions. This plugin cannot acquire Mac leases.
 - Use Windows agents for headless work. Qualify Android SDK and device support
   before assigning those labels.
 
@@ -68,9 +68,13 @@ parameter. Extra or reordered parameters fail validation.
   The administrator retains control of credentials, directories, initialization
   and runtime limits.
 
+Jenkins sets `INSTABOX_MACHINE_RESERVED=true` for a profile reservation or
+`INSTABOX_MACHINE_CONFIGURED=true` for a snapshot request. These variables
+identify the request type. Check the allocation report for the result.
+
 With valid workflow metadata, the machine name includes the repository, branch
 and a unique suffix. The plugin uses `pullRequestHeadBranch` when present and
-keeps optional PR and issue numbers when shortening names. Ordinary label
+keeps the optional `pullRequest` number and branch issue number when shortening names. Ordinary label
 requests use UUIDs.
 
 ### Per-request machine configuration

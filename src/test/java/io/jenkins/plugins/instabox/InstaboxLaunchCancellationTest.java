@@ -47,6 +47,7 @@ public class InstaboxLaunchCancellationTest {
     private static final String MACHINE = "/v1/machines/m_" + "0".repeat(26);
     private static final String CREATE = "op_" + "1".repeat(26);
     private static final String DELETE = "op_" + "2".repeat(26);
+    private static final String TOKEN = "cn_" + "3".repeat(26);
     private static final String SHA = "a".repeat(40);
 
     @Rule
@@ -62,6 +63,7 @@ public class InstaboxLaunchCancellationTest {
     private volatile String heldRequest;
     private volatile String machineName;
     private volatile boolean deletionRequested;
+    private volatile boolean rejectCreate;
     private volatile int commandExitCode;
     private volatile String deletionState = "succeeded";
     private SSLContext originalContext;
@@ -137,7 +139,9 @@ public class InstaboxLaunchCancellationTest {
             }
             JSONObject reply = new JSONObject();
             int status = 200;
-            if (request.equals("POST /v1/machines")) {
+            if (rejectCreate && request.equals("POST /v1/machines")) {
+                status = 403;
+            } else if (request.equals("POST /v1/machines")) {
                 machineName = JSONObject.fromObject(new String(body, StandardCharsets.UTF_8))
                         .getString("name");
                 reply = operation(CREATE, "create", "queued");
@@ -157,8 +161,7 @@ public class InstaboxLaunchCancellationTest {
                 reply.put("state", "running");
                 reply.put("runtime", JSONObject.fromObject("{\"ready\":true}"));
             } else if (request.equals("POST " + MACHINE + "/exec")) {
-                // Deleting the machine kills its running command.
-                reply.put("exitCode", deletionRequested ? 137 : commandExitCode);
+                reply.put("exitCode", commandExitCode);
                 reply.put("stdout", "");
                 reply.put("stderr", "");
                 reply.put("timedOut", false);
@@ -167,6 +170,14 @@ public class InstaboxLaunchCancellationTest {
                 reply.put("path", "/data/fixture-agent/agent.jar");
                 reply.put("size", body.length);
                 reply.put("sha256", InstaboxClient.digest(body));
+            } else if (request.equals("POST " + MACHINE + "/ssh-tokens")) {
+                status = 201;
+                reply.put("id", TOKEN);
+                reply.put("machineId", MACHINE.substring("/v1/machines/".length()));
+                reply.put("host", "127.0.0.1");
+                reply.put("port", provider.getAddress().getPort());
+                reply.put("token", "ibssh_syntheticfixture00000000000000");
+                reply.put("hostKeyFingerprint", "SHA256:" + "A".repeat(43));
             } else {
                 status = 500;
             }
@@ -263,6 +274,18 @@ public class InstaboxLaunchCancellationTest {
     }
 
     @Test
+    public void rejectedCreateAfterCancellationLeavesTheProfileAvailable() throws Exception {
+        rejectCreate = true;
+        cancelDuring("POST /v1/machines");
+        finishLaunch();
+        await("The rejected node was not removed", () -> jenkins.jenkins.getNode(agent.getNodeName()) == null);
+        assertEquals(List.of("POST /v1/machines"), requests);
+        assertEquals("NOT_CREATED", run.getAction(InstaboxRunAction.class).getCleanup());
+        assertEquals("", cloud.getProvisioningProblem());
+        assertEquals(1, cloud.provision(cloudState("fixture-linux"), 1).size());
+    }
+
+    @Test
     public void preparationFailureWithoutCancellationBlocksTheProfile() throws Exception {
         commandExitCode = 1;
         launchUntil("POST " + MACHINE + "/exec");
@@ -276,7 +299,17 @@ public class InstaboxLaunchCancellationTest {
     }
 
     @Test
+    public void lateInitializationSuccessDoesNotStartAnotherCommandAfterCancellation() throws Exception {
+        cancelDuring("POST " + MACHINE + "/exec");
+        finishLaunch();
+        assertDeletedWithoutBlamingTheProfile();
+        assertEquals(1, count("POST " + MACHINE + "/exec"));
+        assertEquals(0, count("PUT " + MACHINE + "/files"));
+    }
+
+    @Test
     public void cancelingPreparationDoesNotBlockTheProfileAsMisconfigured() throws Exception {
+        commandExitCode = 137; // Deleting the machine kills its running command.
         cancelDuring("POST " + MACHINE + "/exec");
         await("Cleanup waited for the canceled command", () -> deletionRequested);
         // Let the response arrive after the original deadline without waiting for the real timeout.
@@ -287,6 +320,20 @@ public class InstaboxLaunchCancellationTest {
         finishLaunch();
         assertDeletedWithoutBlamingTheProfile();
         assertEquals(0, count("PUT " + MACHINE + "/files"));
+    }
+
+    @Test
+    public void failedTokenRevocationPreservesTheLaunchFailure() throws Exception {
+        cancelDuring("POST " + MACHINE + "/ssh-tokens");
+        var launch = computer.connect(false); // Observe the in-flight launch.
+        finishLaunch();
+        assertDeletedWithoutBlamingTheProfile();
+        assertEquals(1, count("DELETE " + MACHINE + "/ssh-tokens/" + TOKEN));
+        var failure =
+                assertThrows(java.util.concurrent.ExecutionException.class, () -> launch.get(10, TimeUnit.SECONDS));
+        assertEquals("InstaBox agent launch failed", failure.getCause().getMessage());
+        assertTrue(java.util.Arrays.stream(failure.getCause().getSuppressed())
+                .anyMatch(error -> error instanceof InstaboxClient.ApiException api && api.statusCode() == 500));
     }
 
     @Test

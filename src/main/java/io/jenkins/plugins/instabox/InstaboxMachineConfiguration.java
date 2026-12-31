@@ -18,9 +18,9 @@ public final class InstaboxMachineConfiguration implements Serializable {
         if (snapshotId == null || !snapshotId.matches("sn_[a-z0-9]{26}")) {
             throw new IllegalArgumentException("A pinned snapshot ID is required");
         }
-        if (vcpus < 1 || vcpus > 32 || memoryMiB < 1024 || memoryMiB > 65536 || diskGiB < 20 || diskGiB > 1024) {
-            throw new IllegalArgumentException("Machine CPU, memory or storage is out of range");
-        }
+        InstaboxValidation.validateExplicitSize(vcpus, memoryMiB);
+        InstaboxValidation.range(
+                diskGiB, InstaboxValidation.INCLUDED_DISK_GIB, InstaboxValidation.MAX_DISK_GIB, "disk size");
         this.schemaVersion = schemaVersion;
         this.snapshotId = snapshotId;
         this.vcpus = vcpus;
