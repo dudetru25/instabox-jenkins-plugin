@@ -368,6 +368,13 @@ public class InstaboxRecoveryTest {
                 """, true));
         var run = job.scheduleBuild2(0).getStartCondition().get(30, java.util.concurrent.TimeUnit.SECONDS);
         jenkins.waitForMessage("Checkout archived", run);
+        var computer = (SlaveComputer) node.toComputer();
+        computer.setTemporaryOfflineCause(new hudson.slaves.OfflineCause.ByCLI("Drain after this build"));
+        assertTrue(computer.isOffline());
+        assertNotNull(computer.getChannel());
+        ((InstaboxRetention) node.getRetentionStrategy()).check(computer);
+        assertFalse("A connected build must survive a temporary offline mark", node.isRetiring());
+        computer.setTemporaryOfflineCause(null);
         var report = run.getAction(InstaboxRunAction.class);
         assertNotNull(report);
         assertNull(report.getResult());
