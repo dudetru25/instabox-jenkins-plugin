@@ -1,0 +1,10 @@
+<?jelly escape-by-default='true'?>
+<j:jelly xmlns:j="jelly:core" xmlns:l="/lib/layout">
+  <j:set var="version" value="${it.availableVersion}"/>
+  <j:if test="${version != null}">
+    <l:adminMonitor severity="info">
+      <a href="${it.repository}/releases/tag/v${version}">InstaBox ${version}</a> is available.
+      You have ${it.installedVersion} installed.
+    </l:adminMonitor>
+  </j:if>
+</j:jelly>

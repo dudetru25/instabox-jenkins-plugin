@@ -18,6 +18,19 @@ old cloud XML or reconstruct old nodes.
    the HTTPS API origin without a path, the credential ID and an agent limit of 1–50.
 5. Add at least one profile before saving the cloud.
 
+## Check for plugin updates
+
+**Manage Jenkins** shows administrators a link when a newer
+[GitHub release](https://github.com/dudetru25/instabox-jenkins-plugin/releases/latest)
+includes the HPI and checksum. The controller checks public metadata at
+`api.github.com` one minute after startup and daily thereafter. It sends no
+InstaBox credentials and never downloads or installs the update.
+
+Disable **InstaBox plugin updates** in the Jenkins administrative monitors
+settings to stop these checks. If GitHub is unavailable, check the release
+page directly. Before uploading an update, download both files and run
+`shasum -a 256 -c instabox.hpi.sha256` in their directory.
+
 ## Add a profile
 
 These examples assume Git and Java 21 are on `PATH`. The initialization command
