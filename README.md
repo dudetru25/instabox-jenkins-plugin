@@ -1,7 +1,7 @@
 # InstaBox for Jenkins
 
 Run a Jenkins task on a disposable [InstaBox](https://instabox.sh/) machine
-with Linux or Windows Server 2025. Each agent has one executor. The plugin
+with Linux, Windows Server 2025 or a reserved macOS worker. Each agent has one executor. The plugin
 keeps the API key on the controller and verifies deletion before releasing
 the agent slot.
 

@@ -28,6 +28,7 @@ public final class InstaboxProfile implements Describable<InstaboxProfile> {
     private final int provisioningTimeoutMinutes;
     private final int bootstrapTimeoutSeconds;
     private int resizeDiskGiB;
+    private boolean macPerMinute;
 
     @DataBoundConstructor
     public InstaboxProfile(
@@ -137,6 +138,7 @@ public final class InstaboxProfile implements Describable<InstaboxProfile> {
 
     @DataBoundSetter
     public void setResizeDiskGiB(int value) {
+        if (value != 0 && macTemplate(template)) throw new IllegalArgumentException("Mac agents use the template disk");
         if (value != 0 && InstaboxWindows.matches(template)) {
             throw new IllegalArgumentException("Windows agents cannot resize a running disk");
         }
@@ -151,23 +153,46 @@ public final class InstaboxProfile implements Describable<InstaboxProfile> {
         return Set.of(labels.split("\\s+"));
     }
 
+    static boolean macTemplate(String template) {
+        return template.equals("macos") || template.startsWith("macos@");
+    }
+
+    public boolean isMacPerMinute() {
+        return macPerMinute;
+    }
+
+    @DataBoundSetter
+    public void setMacPerMinute(boolean value) {
+        if (value && !macTemplate(template))
+            throw new IllegalArgumentException("Per-minute billing requires the macOS template");
+        macPerMinute = value;
+    }
+
     private boolean usesMacRunner() {
         return template.matches("(?:instabox-)?macos(?:-large)?(?:@.*)?")
                 || labelAtoms().stream().anyMatch(atom -> atom.matches("(?i)(?:instabox-)?macos(?:-large)?"));
     }
 
     boolean supportsNativeAgent() {
+        if (macPerMinute)
+            return macTemplate(template)
+                    && labelAtoms().size() == 1
+                    && resizeDiskGiB == 0
+                    && vcpus == 0
+                    && memoryMiB == 0;
         return !usesMacRunner() && !(resizeDiskGiB != 0 && InstaboxWindows.matches(template));
     }
 
     void requireNativeAgent() {
         if (!supportsNativeAgent()) {
-            throw new IllegalArgumentException("Jenkins agents do not support macOS runners or Windows disk resizing");
+            throw new IllegalArgumentException(
+                    "Mac reservations require per-minute billing and the default size. Only Linux supports disk resizing");
         }
     }
 
     boolean matches(Label requested) {
-        return requested != null && requested.matches(Label.parse(labels));
+        return requested != null
+                && (macPerMinute ? labels.equals(requested.getName()) : requested.matches(Label.parse(labels)));
     }
 
     private Object readResolve() {
@@ -186,6 +211,7 @@ public final class InstaboxProfile implements Describable<InstaboxProfile> {
                 provisioningTimeoutMinutes,
                 bootstrapTimeoutSeconds);
         restored.resizeDiskGiB = validatedDiskGiB(resizeDiskGiB);
+        restored.macPerMinute = macPerMinute;
         return restored;
     }
 

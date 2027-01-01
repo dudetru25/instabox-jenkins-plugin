@@ -87,6 +87,7 @@ public final class InstaboxLauncher extends ComputerLauncher {
                 stage = "initialization command";
                 String command = agent.initializationCommand();
                 if (agent.isWindows()) command = InstaboxWindows.initialize(command);
+                if (agent.isMac()) command = "test \"$(uname -s)\" = Darwin || exit 1\n" + command;
                 client.execute(machine.id(), command, agent.bootstrapTimeoutSeconds());
                 agent.checkNotRetiring();
                 stage = "agent directory";

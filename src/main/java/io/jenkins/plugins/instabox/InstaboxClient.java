@@ -105,6 +105,10 @@ public final class InstaboxClient {
         JSONObject body = new JSONObject();
         body.put("name", name);
         body.put("templateId", template);
+        if (InstaboxProfile.macTemplate(template)) {
+            if (vcpus != 0) throw new IllegalArgumentException("Mac reservations use the template size");
+            body.put("macPerMinute", true);
+        }
         if (vcpus != 0) {
             body.put("vcpus", vcpus);
             body.put("memMiB", memoryMiB);

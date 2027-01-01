@@ -64,6 +64,13 @@ public final class InstaboxAgent extends AbstractCloudSlave {
     InstaboxAgent(String name, InstaboxCloud cloud, InstaboxProfile profile, InstaboxBuildConfiguration admission)
             throws IOException, hudson.model.Descriptor.FormException {
         super(name, profile.getRemoteFs(), new InstaboxLauncher());
+        profile.requireNativeAgent();
+        if (profile.isMacPerMinute()
+                && (admission == null
+                        || admission.getProfileLabel() == null
+                        || admission.machineConfiguration() != null)) {
+            throw new IllegalArgumentException("Mac agents require a reservation by profile label");
+        }
         requestId = admission == null ? null : admission.requestId();
         machineName = admission == null ? name : admission.machineName();
         machineConfiguration = admission == null ? null : admission.machineConfiguration();
@@ -193,6 +200,10 @@ public final class InstaboxAgent extends AbstractCloudSlave {
 
     String javaExecutable() {
         return javaExecutable;
+    }
+
+    boolean isMac() {
+        return InstaboxProfile.macTemplate(template);
     }
 
     boolean isWindows() {

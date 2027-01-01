@@ -84,22 +84,24 @@ public final class InstaboxCloud extends Cloud {
         return profiles;
     }
 
-    private InstaboxProfile selectProfile(Label requested) {
+    private InstaboxProfile selectProfile(Label requested, boolean reservation) {
         // Keep older cloud configurations readable for cleanup. Skip unsupported profiles.
         return profiles.stream()
-                .filter(profile -> profile.supportsNativeAgent() && profile.matches(requested))
+                .filter(profile -> profile.supportsNativeAgent()
+                        && (reservation || !profile.isMacPerMinute())
+                        && profile.matches(requested))
                 .findFirst()
                 .orElse(null);
     }
 
     @Override
     public boolean canProvision(CloudState state) {
-        return selectProfile(state.getLabel()) != null;
+        return selectProfile(state.getLabel(), false) != null;
     }
 
     @Override
     public synchronized Collection<NodeProvisioner.PlannedNode> provision(CloudState state, int excessWorkload) {
-        InstaboxProfile profile = selectProfile(state.getLabel());
+        InstaboxProfile profile = selectProfile(state.getLabel(), false);
         if (profile == null || excessWorkload <= 0) return List.of();
         if (profileUnavailable(profile)) return List.of();
         long now = System.currentTimeMillis();
@@ -154,7 +156,7 @@ public final class InstaboxCloud extends Cloud {
     }
 
     InstaboxProfile profileForReservation(String label) {
-        InstaboxProfile profile = selectProfile(Label.parseExpression(label));
+        InstaboxProfile profile = selectProfile(Label.parseExpression(label), true);
         if (profile == null) throw new IllegalArgumentException("No InstaBox profile matches the admitted label");
         return profile;
     }
