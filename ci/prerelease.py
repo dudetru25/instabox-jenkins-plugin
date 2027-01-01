@@ -23,14 +23,14 @@ def lookup(path, *, optional=False):
     return body
 
 
-def matches(repo, tag, sha, files):
+def matches(repo, tag, sha, files, *, prerelease):
     release = lookup(f"repos/{repo}/releases/tags/{tag}", optional=True)
     ref = lookup(f"repos/{repo}/git/ref/tags/{tag}", optional=True)
     if release is None:
         require(ref is None, "unresolved_release_tag")
         return False
     require(ref and ref["object"]["type"] == "commit" and ref["object"]["sha"] == sha
-            and release["tag_name"] == tag and release["prerelease"] is True
+            and release["tag_name"] == tag and release["prerelease"] is prerelease
             and release["draft"] is False, "conflicting_release")
     assets = release["assets"]
     require(len(assets) == len(files) and {item["name"] for item in assets} == set(files),
@@ -42,6 +42,19 @@ def matches(repo, tag, sha, files):
     return True
 
 
+def create_release(directory, repo, tag, sha, files, *, prerelease, latest, title, notes):
+    if matches(repo, tag, sha, files, prerelease=prerelease):
+        return
+    # Never overwrite a tag or retry a create after a lost response. Reconcile by identity and digest.
+    try:
+        gh("release", "create", tag, *(str(directory / name) for name in files),
+           "--repo", "github.com/" + repo, "--target", sha, *(["--prerelease"] if prerelease else []),
+           "--latest" if latest else "--latest=false", "--title", title, "--notes", notes)
+    except subprocess.TimeoutExpired:
+        pass
+    require(matches(repo, tag, sha, files, prerelease=prerelease), "unconfirmed_release")
+
+
 def publish(directory, sha, origin):
     files = package(directory, sha)
     remote = re.fullmatch(r"(?:https://github\.com/|git@github\.com:)([A-Za-z0-9-]+/instabox-jenkins-plugin)(?:\.git)?",
@@ -49,17 +62,8 @@ def publish(directory, sha, origin):
     require(remote, "unexpected_release_repository")
     repo = remote.group(1)
     require(lookup(f"repos/{repo}/commits/main")["sha"] == sha, "stale_main_revision")
-    tag = "build-" + sha
-    if matches(repo, tag, sha, files):
-        return
-    # Never overwrite a tag or retry a create after a lost response. Reconcile by identity and digest.
-    try:
-        gh("release", "create", tag, *(str(directory / name) for name in files),
-           "--repo", "github.com/" + repo, "--target", sha, "--prerelease", "--latest=false",
-           "--title", "InstaBox build " + sha, "--notes", "Jenkins-verified development package for " + sha)
-    except subprocess.TimeoutExpired:
-        pass
-    require(matches(repo, tag, sha, files), "unconfirmed_prerelease")
+    create_release(directory, repo, "build-" + sha, sha, files, prerelease=True, latest=False,
+                   title="InstaBox build " + sha, notes="Jenkins-verified development package for " + sha)
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@ import zipfile
 
 from hpi import PackageError, package, validate_hpi
 import prerelease
+import release
 
 
 class PackageTests(unittest.TestCase):
@@ -97,6 +98,32 @@ class PackageTests(unittest.TestCase):
             self.assertEqual(("release", "create", "build-" + self.sha), create.call_args.args[:3])
             self.assertIn("--prerelease", create.call_args.args)
         self.assertEqual(files, package(self.root, self.sha))
+
+    def test_main_releases_are_regular_and_only_newer_versions_become_latest(self):
+        repo = "fixture/instabox-jenkins-plugin"
+        self.hpi.write_bytes(self.archive(self.sha, version=f"0.1.10 ({self.sha})"))
+        files = package(self.root, self.sha, create=True)
+        published = dict(self.release(files), tag_name="v0.1.10", prerelease=False)
+        ref = {"object": {"type": "commit", "sha": self.sha}}
+        for current, flag in ((None, "--latest"), ({"tag_name": "v0.1.9"}, "--latest"),
+                              ({"tag_name": "v0.1.11"}, "--latest=false")):
+            with self.subTest(current=current), patch.object(release, "lookup", return_value=current), \
+                    patch.object(prerelease, "lookup", side_effect=[None, None, published, ref, published, ref]), \
+                    patch.object(prerelease, "gh") as create:
+                for _ in range(2):
+                    release.publish(self.root, repo, self.sha, "0.1.10")
+                create.assert_called_once()
+                args = create.call_args.args
+                self.assertEqual(("release", "create", "v0.1.10"), args[:3])
+                self.assertEqual(self.sha, args[args.index("--target") + 1])
+                self.assertIn(flag, args)
+                self.assertNotIn("--prerelease", args)
+
+    def test_main_release_rejects_a_different_package_version_before_publication(self):
+        package(self.root, self.sha, create=True)
+        with patch.object(prerelease, "gh") as gh, self.assertRaisesRegex(PackageError, "hpi_version_mismatch"):
+            release.publish(self.root, "fixture/instabox-jenkins-plugin", self.sha, "0.1.1")
+        gh.assert_not_called()
 
     def test_mismatched_release_or_dangling_tag_never_overwrites_existing_assets(self):
         release = self.release(package(self.root, self.sha, create=True))

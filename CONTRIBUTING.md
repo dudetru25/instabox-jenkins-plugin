@@ -26,9 +26,24 @@ newer and Java 21. It tests package validation, runs Maven `clean verify`,
 checks the source revision and writes `target/instabox.hpi.sha256` for the HPI.
 Run `mvn spotless:apply` to format Java and XML before verification.
 
+## Main builds
+
+Each push to `main`, including a merged pull request, starts the
+[release workflow](.github/workflows/release.yml) on [InstaBox CI](https://instabox.sh/docs/ci).
+The InstaBox GitHub App needs access to the repository. The build runs
+`bash ci/check.sh` with the pushed commit and sets the patch version to the
+workflow run number. Local builds keep the snapshot version.
+
+A separate job checks the commit, version and checksum before it publishes
+`instabox.hpi` and `instabox.hpi.sha256` to [GitHub Releases](https://github.com/dudetru25/instabox-jenkins-plugin/releases).
+Only this job has write access. An older build cannot replace a newer release
+as Latest. A conflicting tag or asset requires manual reconciliation.
+
+## Optional Jenkins checks
+
 Configure the [Jenkinsfile](Jenkinsfile) as a Pipeline from the approved SCM
-revision. Manual and automatic checks use the same job. Set `SOURCE_SHA` to the
-full lowercase commit ID. Use a Linux worker labeled `instabox-plugin-build`
+revision. Set `SOURCE_SHA` to the full lowercase commit ID.
+Use a Linux worker labeled `instabox-plugin-build`
 with the toolchain above. The job starts with a clean checkout and retains
 test reports on failure. Only a verified package and checksum are archived.
 Source selection, discovery, duplicate admission and final status reporting
@@ -44,7 +59,7 @@ prerelease Pipeline with and without manual approval. Local fixtures replace
 SCM and the publisher. The test makes no release.
 
 Keep commits focused. Include regression coverage with each change.
-Before public release, review the complete Git history and release artifacts.
+Before merging to `main`, review the complete Git history and release artifacts.
 
 ## Prereleases
 
