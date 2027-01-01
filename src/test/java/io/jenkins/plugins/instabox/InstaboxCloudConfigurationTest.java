@@ -80,7 +80,7 @@ public class InstaboxCloudConfigurationTest {
     }
 
     @Test
-    public void macRunnersCannotBeConfiguredAsNativeAgents() {
+    public void macRunnersRequireExplicitPerMinuteApproval() {
         for (var invalid : List.of(
                 profile("build", "linux instabox-macos", 1),
                 windowsProfile("INSTABOX-MACOS-LARGE windows", "C:\\Build", 4, 8192),

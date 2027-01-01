@@ -625,6 +625,43 @@ public class InstaboxLifecycleTest {
     }
 
     @Test
+    public void macReservationRequiresDedicatedTemplateAndNeverAcceptsAMinimumLease() {
+        var mac = new InstaboxProfile(
+                "apple",
+                "fixture-mac",
+                "macos@2026.1",
+                0,
+                0,
+                "/tmp/agent",
+                "/tmp/job-temp",
+                "java",
+                "java -version",
+                1,
+                60,
+                10,
+                60);
+        assertFalse(mac.supportsNativeAgent());
+        mac.setMacPerMinute(true);
+        var cloud = new InstaboxCloud("test", "https://provider.invalid", "fixture", 1, List.of(mac));
+        assertEquals(mac, cloud.profileForReservation("fixture-mac"));
+        assertThrows(IllegalArgumentException.class, () -> cloud.profileForReservation("fixture-mac || linux"));
+        var restored = (InstaboxCloud) Jenkins.XSTREAM2.fromXML(Jenkins.XSTREAM2.toXML(cloud));
+        assertTrue(restored.profileForReservation("fixture-mac").isMacPerMinute());
+        assertTrue(restored.provision(cloudState("fixture-mac"), 1).isEmpty());
+        assertFalse(cloud.canProvision(cloudState("fixture-mac")));
+        assertThrows(IllegalArgumentException.class, () -> mac.setResizeDiskGiB(100));
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> profile("linux", "linux", 1).setMacPerMinute(true));
+        var request = net.sf.json.JSONObject.fromObject(
+                InstaboxClient.createRequest("fixture-mac", mac.getTemplate(), 0, 0, 60, 600));
+        assertTrue(request.getBoolean("macPerMinute"));
+        assertFalse(request.containsKey("acceptMinimumLease"));
+        assertFalse(request.getBoolean("vault"));
+        assertEquals(5100, request.getInt("deleteAfterSeconds"));
+    }
+
+    @Test
     public void savedMacProfileRemainsReadableButCannotAllocate() {
         var xml = Jenkins.XSTREAM2.toXML(configuredCloud("saved-cloud"));
         var saved = (InstaboxCloud) Jenkins.XSTREAM2.fromXML(xml.replace("fixture-linux", "shared instabox-macos"));

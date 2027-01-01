@@ -39,9 +39,13 @@ Give each profile a distinct name and at least one label unique within the cloud
 Separate labels with spaces. Use dedicated, writable absolute paths for both
 directories. To pin a template, use `id@version`.
 
-Keep `macos`, `instabox-macos` and `instabox-macos-large` out of native profiles.
-Use InstaBox Mac runners through GitHub Actions. Existing profiles with Mac
-labels or templates stay readable for cleanup and cannot allocate new agents.
+For [Mac reservations](https://instabox.sh/docs/machines/macos), select
+`macos` or a pinned `macos@version`, a dedicated label and **Allow per-minute
+Mac reservations**. Leave CPU, memory and disk resize at zero. Use writable
+POSIX directories and Java 21. Only a build with an approved profile reservation
+can allocate a Mac. Queue demand and snapshots cannot start one. Existing
+profiles stay off until an administrator opts in. The plugin requests per-minute
+billing only and never accepts a minimum lease.
 
 Choose a size available to your workspace or set both CPU and memory to `0`
 for provider defaults.

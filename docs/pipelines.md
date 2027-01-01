@@ -27,7 +27,7 @@ files. Publish test reports and archive outputs inside the block. Use `finally`
 to preserve diagnostics if a step fails.
 
 - If your local agents have the `local` label, use `linux-build && (local || instabox)` to allow either pool.
-- For macOS or iOS, use InstaBox Mac runners through GitHub Actions. This plugin cannot acquire Mac leases.
+- For macOS or iOS, reserve the dedicated [per-minute Mac profile](setup.md#add-a-profile) by label. Ordinary label demand cannot start a Mac.
 - Use Windows agents for headless work. Qualify Android SDK and device support
   before assigning those labels.
 
