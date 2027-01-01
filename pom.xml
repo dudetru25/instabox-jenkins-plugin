@@ -9,7 +9,7 @@
   </parent>
   <groupId>io.jenkins.plugins</groupId>
   <artifactId>instabox</artifactId>
-  <version>0.1.0-SNAPSHOT</version>
+  <version>${revision}</version>
   <packaging>hpi</packaging>
   <name>InstaBox</name>
   <url>https://github.com/dudetru25/instabox-jenkins-plugin</url>
@@ -27,6 +27,7 @@
     <url>${project.url}</url>
   </scm>
   <properties>
+    <revision>0.1.0-SNAPSHOT</revision>
     <plugin.version.description>local</plugin.version.description>
     <spotless.check.skip>false</spotless.check.skip>
     <jenkins.version>2.580.2</jenkins.version>

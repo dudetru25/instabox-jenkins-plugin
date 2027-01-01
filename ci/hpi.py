@@ -23,7 +23,7 @@ def regular(path, limit):
     return path.read_bytes()
 
 
-def validate_hpi(data, sha):
+def validate_hpi(data, sha, *, version=None):
     require(re.fullmatch(r"[0-9a-f]{40}", sha), "invalid_source_revision")
     with zipfile.ZipFile(io.BytesIO(data)) as archive:
         files = archive.infolist()
@@ -44,6 +44,8 @@ def validate_hpi(data, sha):
         require(len(urls) == 1 and re.findall(r"^Plugin-ScmUrl: (.+)$", main, flags) == urls, "hpi_scm_mismatch")
         versions = re.findall(r"^Plugin-Version: (.+)$", main, flags)
         require(len(versions) == 1 and "private-" not in versions[0].lower(), "private_hpi_version")
+        if version is not None:
+            require(versions[0] == f"{version} ({sha})", "hpi_version_mismatch")
         require(re.findall(r"^Implementation-Build: (.*)$", main, flags) == [sha], "hpi_source_mismatch")
 
 
@@ -59,12 +61,12 @@ def check_reports(directory):
     require(passed, "missing_test_results")
 
 
-def package(directory, sha, *, create=False):
+def package(directory, sha, *, create=False, version=None):
     require(not directory.is_symlink() and directory.is_dir(), "invalid_package_directory")
     hpi = directory / "instabox.hpi"
     checksum = directory / "instabox.hpi.sha256"
     data = regular(hpi, 64 * 1024 * 1024)
-    validate_hpi(data, sha)
+    validate_hpi(data, sha, version=version)
     expected = (hashlib.sha256(data).hexdigest() + "  instabox.hpi\n").encode("ascii")
     if create:
         check_reports(directory / "surefire-reports")
